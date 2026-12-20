@@ -392,10 +392,12 @@ def test_index_and_health(client):
 class FakeHA:
     """Behaves like Home Assistant's built-in Shopping list through the todo services."""
 
-    def __init__(self, items=()):
+    def __init__(self, items=(), notes=False):
         self.items = [dict(i) for i in items]
         self.next_uid = 100
         self.up = True
+        self.notes = notes  # the built-in Shopping list can't hold notes; a Local To-do list can
+        self.description_calls = 0
 
     def _check(self):
         if not self.up:
@@ -411,9 +413,17 @@ class FakeHA:
         self.next_uid += 1
         self.items.append({"uid": str(self.next_uid), "summary": summary, "status": "needs_action"})
 
-    def update(self, entity_id, uid, summary=None, done=None):
+    def supports_description(self, entity_id):
+        self._check()
+        return self.notes
+
+    def update(self, entity_id, uid, summary=None, done=None, description=None):
         self._check()
         item = next(i for i in self.items if i["uid"] == uid)
+        if description is not None:
+            assert self.notes, "Shopping list would refuse a description"
+            item["description"] = description
+            self.description_calls += 1
         if summary is not None:
             item["summary"] = summary
         if done is not None:
@@ -538,3 +548,54 @@ def test_sync_off_without_home_assistant(monkeypatch, tmp_path):
     monkeypatch.setenv("SUPERVISOR_TOKEN", "x")
     monkeypatch.setenv("SHOPPING_LIST_SYNC", "shopping_list")   # not a to-do entity
     assert hasync.from_environment(Database(tmp_path / "k2.db")) is None
+
+
+def test_sync_sends_meal_as_note_when_list_supports_it(tmp_path):
+    from app import hasync
+    from app.db import Database
+    db = Database(tmp_path / "k.db")
+    lid = db.lists()[0]["id"]
+    rid = db.create_recipe({"title": "Chicken Tacos", "ingredients": ["1 lb chicken"]})
+    db.add_item(lid, "1 lb chicken", "Sam", recipe_id=rid)
+    db.add_item(lid, "milk", "Sam")
+    ha = FakeHA(notes=True)
+    sync = hasync.TodoSync(db, ha, "todo.groceries")
+    sync.run_once()
+    chicken, milk = ha.find("1 lb Chicken"), ha.find("Milk")
+    assert chicken["description"] == "For Chicken Tacos" and "description" not in milk
+    assert sync.status.notes is True
+    calls = ha.description_calls
+    db.update_item(db.items(lid)[0]["id"], {"checked": True}, "Sam")   # a re-snapshot keeps the sent note
+    sync.run_once(); sync.run_once()
+    assert ha.description_calls == calls
+
+
+def test_sync_skips_notes_on_shopping_list(synced):
+    db, ha, sync, lid = synced
+    rid = db.create_recipe({"title": "Chili", "ingredients": ["beans"]})
+    db.add_item(lid, "beans", "Sam", recipe_id=rid)
+    sync.run_once()                                   # FakeHA asserts if a description were sent
+    assert ha.find("Beans") is not None and sync.status.notes is False
+
+
+def test_same_item_from_two_meals_is_counted_and_both_meals_shown(tmp_path):
+    from app import hasync
+    from app.db import Database
+    db = Database(tmp_path / "k.db")
+    lid = db.lists()[0]["id"]
+    tacos = db.create_recipe({"title": "Chicken Tacos", "ingredients": ["chicken"]})
+    alfredo = db.create_recipe({"title": "Chicken Alfredo", "ingredients": ["chicken"]})
+    soup = db.create_recipe({"title": "Soup", "ingredients": ["1 lb chicken"]})
+    db.add_item(lid, "chicken", "Sam", recipe_id=tacos)
+    db.add_item(lid, "chicken", "Sam", recipe_id=alfredo)
+    [item] = db.items(lid)
+    assert item["qty"] == "2" and item["recipe_titles"] == ["Chicken Tacos", "Chicken Alfredo"]
+    db.add_item(lid, "chicken", "Sam", recipe_id=alfredo)     # same meal again: not another one
+    assert db.items(lid)[0]["qty"] == "2"
+    db.add_item(lid, "milk", "Sam"); db.add_item(lid, "milk", "Sam")   # typed twice: still just milk
+    assert next(i for i in db.items(lid) if i["name"] == "Milk")["qty"] == ""
+    ha = FakeHA(notes=True)
+    hasync.TodoSync(db, ha, "todo.groceries").run_once()
+    assert ha.find("2 Chicken")["description"] == "For Chicken Tacos and Chicken Alfredo"
+    db.add_item(lid, "1 lb chicken", "Sam", recipe_id=soup)    # amounts that can't be added up
+    assert hasync.item_description(db.items(lid)[0]) == "For Chicken Tacos, Chicken Alfredo and Soup"

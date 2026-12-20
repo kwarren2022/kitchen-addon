@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0
+- Items added from a recipe carry the meal as a note ("For Chicken Tacos"), which Apple Reminders shows
+  under the item. Needs a Local To-do list as the synced list: Home Assistant's built-in Shopping list
+  can't hold notes. Setup steps are in the documentation.
+- The same thing for two meals is one line that names both: chicken for tacos and chicken for alfredo
+  reads "2 Chicken, for Chicken Tacos and Chicken Alfredo". Amounts that can be added up still are
+  (1 lb + 2 lb = 3 lb).
+
 ## 0.4.0
 - Two-way sync with Home Assistant's Shopping list (todo.shopping_list). With the iPhone Home Assistant
   app's Reminders Sync linking that list to Apple Reminders, an item added in Reminders or by Siri shows

@@ -28,7 +28,20 @@ from .db import Database, NotFound
 
 log = logging.getLogger("kitchen.sync")
 
-ADDED_BY = "Home Assistant"  # shown as "added by" / "checked by" for changes that came from the to-do list
+ADDED_BY = "Home Assistant"
+SET_DESCRIPTION = 64  # TodoListEntityFeature.SET_DESCRIPTION_ON_ITEM
+
+
+def meals_text(titles: list[str]) -> str:
+    """'Tacos', 'Tacos and Alfredo', 'Tacos, Alfredo and Soup'."""
+    titles = [t for t in titles if t]
+    return titles[0] if len(titles) == 1 else ", ".join(titles[:-1]) + " and " + titles[-1] if titles else ""
+
+
+def item_description(item: dict) -> str:
+    """The note sent with an item (Reminders shows it under the title): which meals it's for."""
+    titles = item.get("recipe_titles") or ([item["recipe_title"]] if item.get("recipe_title") else [])
+    return f"For {meals_text(titles)}" if titles else ""  # shown as "added by" / "checked by" for changes that came from the to-do list
 
 
 def item_summary(item: dict) -> str:
@@ -72,13 +85,27 @@ class HAClient:
     def add(self, entity_id: str, summary: str) -> None:
         self._call("add_item", {"entity_id": entity_id, "item": summary})
 
-    def update(self, entity_id: str, uid: str, summary: str | None = None, done: bool | None = None) -> None:
+    def update(self, entity_id: str, uid: str, summary: str | None = None, done: bool | None = None,
+               description: str | None = None) -> None:
         data = {"entity_id": entity_id, "item": uid}
         if summary is not None:
             data["rename"] = summary
         if done is not None:
             data["status"] = "completed" if done else "needs_action"
+        if description is not None:
+            data["description"] = description
         self._call("update_item", data)
+
+    def supports_description(self, entity_id: str) -> bool:
+        """Whether items on this to-do list can carry a note. Local To-do lists can; the built-in
+        Shopping list can't (it stores only a name and done/not done)."""
+        try:
+            resp = self.session.get(f"{self.base}/states/{entity_id}", timeout=self.timeout)
+        except requests.RequestException as exc:
+            raise HAError(f"can't reach Home Assistant ({exc.__class__.__name__})") from exc
+        if resp.status_code >= 400:
+            raise HAError(f"{entity_id} wasn't found in Home Assistant ({resp.status_code})")
+        return bool(int(resp.json().get("attributes", {}).get("supported_features") or 0) & SET_DESCRIPTION)
 
     def remove(self, entity_id: str, uids: list[str]) -> None:
         if uids:
@@ -92,13 +119,14 @@ class SyncStatus:
     ok: bool | None = None       # None until the first pass ran
     last_ok: float | None = None
     error: str = ""
+    notes: bool | None = None    # whether the to-do list can carry each item's meal as a note
     counts: dict = field(default_factory=dict)
 
     def public(self) -> dict | None:
         if not self.entity_id:
             return None
         return {"entity_id": self.entity_id, "list": self.list_name, "ok": self.ok,
-                "last_ok": self.last_ok, "error": self.error}
+                "last_ok": self.last_ok, "error": self.error, "notes": self.notes}
 
 
 class TodoSync:
@@ -234,6 +262,21 @@ class TodoSync:
                     fresh.remove(match)
                     snapshot(item["id"], match["uid"], match["summary"], False)
                 # No match (the to-do list reworded it?): step 2 of the next pass links it by name instead.
+
+        # 4. Notes: tell the to-do list (and Reminders) which meal each item is for. One way only:
+        # a note edited in Reminders stays until the item's meal changes in Kitchen List.
+        if self.ha.supports_description(ent):
+            items_now = {i["id"]: i for i in self.db.items(list_id)}
+            for link in self.db.todo_links(ent):
+                item = items_now.get(link["item_id"])
+                want = item_description(item) if item else ""
+                if item and want and want != link["description"]:
+                    self.ha.update(ent, link["uid"], description=want)
+                    self.db.set_todo_link_description(link["item_id"], want)
+                    n["to_ha"] += 1
+            self.status.notes = True
+        else:
+            self.status.notes = False
 
         self.status.counts = n
         if n["to_ha"] or n["to_kl"]:

@@ -46,6 +46,20 @@ Settings are on this app's **Configuration** tab:
 - **Sync with this Home Assistant to-do list**: `todo.shopping_list`. Clear it to turn the sync off.
 - **Kitchen List list to sync**: a list name such as `Groceries`. Empty means the first list.
 
+### Showing which meal an item is for in Reminders
+
+Items added from a recipe are sent with a note, such as **For Chicken Tacos**, and Reminders shows it
+under the item. The built-in Shopping list can't hold notes, so for this, sync with a **Local To-do**
+list instead:
+
+1. Home Assistant: Settings → Devices & services → **Add integration** → **Local To-do**, name it
+   **Groceries**. That makes `todo.groceries`.
+2. This app's Configuration tab: set **Sync with this Home Assistant to-do list** to `todo.groceries`
+   and save. Kitchen List copies everything still to buy onto the new list.
+3. iPhone Home Assistant app → Settings → Companion app → Reminders Sync: delete the
+   Groceries ↔ Shopping list sync, then **Add** Groceries ↔ Groceries. Items already in Reminders are
+   matched by name, not doubled. Each iPhone with Reminders Sync does this step.
+
 Open the list menu (tap the list name) to see whether the sync is in step. While Home Assistant
 restarts it can't sync; it catches up by itself afterwards.
 

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import parsing
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 5
 
 # Run in order on databases older than SCHEMA_VERSION. Each step only adds; nothing is rewritten.
 MIGRATIONS = {
@@ -28,6 +28,15 @@ MIGRATIONS = {
              kl_summary  TEXT    NOT NULL,
              kl_done     INTEGER NOT NULL CHECK (kl_done IN (0, 1)),
              UNIQUE (entity_id, uid))"""],
+    # 0.5.0: the note last sent with the item ("For Chicken Tacos"), so it's sent once, not every pass.
+    4: ["ALTER TABLE todo_links ADD COLUMN description TEXT NOT NULL DEFAULT ''"],
+    # 0.5.0: every meal an item is for. Chicken for tacos and chicken for alfredo is one line,
+    # "2 Chicken, for Chicken Tacos and Chicken Alfredo". items.recipe_id stays as the first meal.
+    5: ["""CREATE TABLE item_recipes (
+             item_id    INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+             recipe_id  INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+             PRIMARY KEY (item_id, recipe_id))""",
+        "INSERT OR IGNORE INTO item_recipes(item_id, recipe_id) SELECT id, recipe_id FROM items WHERE recipe_id IS NOT NULL"],
 }
 
 SCHEMA = """
@@ -177,13 +186,17 @@ class Database:
             self._require_list(list_id)
             rows = self._all(
                 """SELECT i.id, i.name, i.qty, i.note, i.category, i.checked, i.checked_at,
-                          i.checked_by, i.added_by, i.recipe_id, r.title AS recipe_title, i.created_at
+                          i.checked_by, i.added_by, i.recipe_id, r.title AS recipe_title, i.created_at,
+                          (SELECT json_group_array(t.title) FROM
+                             (SELECT r2.title FROM item_recipes ir JOIN recipes r2 ON r2.id = ir.recipe_id
+                              WHERE ir.item_id = i.id ORDER BY ir.rowid) t) AS recipe_titles
                    FROM items i LEFT JOIN recipes r ON r.id = i.recipe_id
                    WHERE i.list_id = ?
                    ORDER BY i.checked, i.created_at, i.id""",
                 (list_id,),
             )
-            return [dict(r, checked=bool(r["checked"])) for r in rows]
+            return [dict(r, checked=bool(r["checked"]), recipe_titles=json.loads(r["recipe_titles"] or "[]"))
+                    for r in rows]
 
     def item(self, item_id: int) -> dict:
         with self.lock:
@@ -221,6 +234,12 @@ class Database:
                 qty = parsing.merge_qty(existing["qty"], parsed["qty"])
                 if not parsed["qty"] and not existing["qty"]:
                     qty = ""
+                # Another meal needs the same thing and neither says how much: count it per meal,
+                # so chicken for two dinners reads "2 Chicken". (Typing "milk" twice still means milk.)
+                new_meal = recipe_id is not None and not self._one(
+                    "SELECT 1 FROM item_recipes WHERE item_id = ? AND recipe_id = ?", (existing["id"], recipe_id))
+                if new_meal and not parsed["qty"] and (not existing["qty"] or existing["qty"].isdigit()):
+                    qty = str(int(existing["qty"] or 1) + 1)
                 self.conn.execute("UPDATE items SET qty = ? WHERE id = ?", (qty, existing["id"]))
                 item_id, merged = existing["id"], True
             else:
@@ -232,6 +251,9 @@ class Database:
                 )
                 item_id, merged = cur.lastrowid, False
                 self._remember(key, parsed["name"], cat)
+            if recipe_id is not None:
+                self.conn.execute("INSERT OR IGNORE INTO item_recipes(item_id, recipe_id) VALUES (?, ?)",
+                                  (item_id, recipe_id))
             return {"id": item_id, "merged": merged}
 
     def update_item(self, item_id: int, changes: dict, user: str | None) -> None:
@@ -281,12 +303,19 @@ class Database:
 
     def save_todo_link(self, link: dict) -> None:
         with self._tx():
+            old = self._one("SELECT description FROM todo_links WHERE item_id = ? AND entity_id = ? AND uid = ?",
+                            (link["item_id"], link["entity_id"], link["uid"]))
             self.conn.execute("DELETE FROM todo_links WHERE item_id = ? OR (entity_id = ? AND uid = ?)",
                               (link["item_id"], link["entity_id"], link["uid"]))
             self.conn.execute(
-                """INSERT INTO todo_links(item_id, entity_id, uid, ha_summary, ha_done, kl_summary, kl_done)
-                   VALUES (:item_id, :entity_id, :uid, :ha_summary, :ha_done, :kl_summary, :kl_done)""",
-                {**link, "ha_done": int(link["ha_done"]), "kl_done": int(link["kl_done"])})
+                """INSERT INTO todo_links(item_id, entity_id, uid, ha_summary, ha_done, kl_summary, kl_done, description)
+                   VALUES (:item_id, :entity_id, :uid, :ha_summary, :ha_done, :kl_summary, :kl_done, :description)""",
+                {**link, "ha_done": int(link["ha_done"]), "kl_done": int(link["kl_done"]),
+                 "description": old["description"] if old else ""})
+
+    def set_todo_link_description(self, item_id: int, description: str) -> None:
+        with self._tx():
+            self.conn.execute("UPDATE todo_links SET description = ? WHERE item_id = ?", (description, item_id))
 
     def drop_todo_link(self, item_id: int) -> None:
         with self._tx():

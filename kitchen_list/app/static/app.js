@@ -281,7 +281,9 @@ async function loadSuggestions() {
 function rowHTML(it) {
   const sub = [];
   if (it.note) sub.push(esc(it.note));
-  if (it.recipe_title && !it.checked) sub.push(`for ${esc(it.recipe_title)}`);
+  const meals = it.recipe_titles?.length ? it.recipe_titles : (it.recipe_title ? [it.recipe_title] : []);
+  if (meals.length && !it.checked) sub.push(`for ${esc(meals.length > 1
+    ? meals.slice(0, -1).join(", ") + " and " + meals.at(-1) : meals[0])}`);
   if (it.checked && it.checked_by) sub.push(`checked by ${esc(it.checked_by)}`);
   else if (!it.checked && it.added_by && S.me && it.added_by !== S.me) sub.push(`added by ${esc(it.added_by)}`);
   const cls = ["row", it.checked ? "done" : "", S.justDone === it.id ? "just-done" : ""].join(" ");
@@ -405,8 +407,10 @@ function syncNote() {
   const when = s.last_ok ? new Date(s.last_ok * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
   const state = s.ok === false ? `<b>Not syncing right now:</b> ${esc(s.error)}. It keeps trying.`
     : s.ok ? `In step${when ? ` as of ${when}` : ""}.` : "Starting…";
+  const notes = s.notes === false ? ` This list can't hold notes, so Reminders won't show which meal an item
+    is for. A Local To-do list can: see the app's documentation.` : "";
   return `<p class="hint" style="margin-top:12px"><b>${esc(s.list)}</b> syncs with ${name}
-    (and Apple Reminders, if your iPhone links them). ${state}</p>`;
+    (and Apple Reminders, if your iPhone links them). ${state}${notes}</p>`;
 }
 
 function openListMenu() {
