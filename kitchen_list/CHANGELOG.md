@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+- New Cook tab: the recipes you want to cook, each with a Cook button, plus Shop for these.
+- Cook mode (Start cooking on any recipe): big ingredients and steps, tap to tick them off, the next step
+  is marked, the screen stays on, and your place is kept if the phone locks. Side by side on a tablet.
+- The app opens on the tab you used last (List, Cook or Recipes).
+- iPhone Shortcut: now opens the Groceries panel itself. Change the Shortcut's Open URLs action to
+  homeassistant://navigate/d612428c_kitchen_list
+
 ## 0.2.0
 - Want to cook: mark recipes for the coming days. They show under Coming up on the Recipes page and
   at the top of the list, and Shop for these adds the ingredients for all of them in one go.

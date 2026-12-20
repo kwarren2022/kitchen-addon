@@ -258,6 +258,61 @@ a { color: inherit; }
 .plan-head a { text-decoration: none; }
 .plan-head .link-btn { flex: none; white-space: nowrap; }
 
+.recipe-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.recipe-actions .plan-btn { margin-top: 0; }
+.cook-go {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none;
+}
+.cook-go svg, .plan-banner svg { width: 22px; height: 22px; stroke: currentColor; fill: none; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---- Cook tab ------------------------------------------------------------- */
+.cook-rows { list-style: none; margin: 14px 0 0; padding: 0; }
+.cook-row {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  background: var(--surface); border-radius: var(--radius-row); margin: 8px 0; padding: 8px 10px 8px 8px;
+}
+.cook-row-main { flex: 1 1 200px; min-width: 0; display: flex; align-items: center; gap: 12px; text-decoration: none; }
+.cook-thumb {
+  flex: none; width: 64px; height: 64px; border-radius: 10px; overflow: hidden;
+  background: var(--sign); color: var(--sign-ink); display: grid; place-items: center; font-size: 26px; font-weight: 800;
+}
+.cook-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cook-row-text { min-width: 0; }
+.cook-row-text b { display: block; font-size: 18px; line-height: 1.25; }
+.cook-row-text small { color: var(--muted); font-size: 14px; }
+.cook-row-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+
+/* ---- cook mode: read from across the kitchen ------------------------------- */
+body.cooking { padding-bottom: var(--safe-b); }
+body.cooking .tabs { display: none; }
+body.cooking #view { max-width: 1100px; }
+body.cooking #toast { bottom: calc(var(--safe-b) + 16px); }
+.cook-top {
+  position: sticky; top: 0; z-index: 5; background: var(--paper);
+  display: flex; align-items: center; gap: 6px; margin: 0 -16px; padding: 8px 16px 8px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.cook-top-text { min-width: 0; }
+.cook-top h1 { font-size: 22px; line-height: 1.2; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cook-top small { color: var(--muted); font-size: 14px; }
+.cook-h { font-size: 21px; font-weight: 800; margin: 22px 0 6px; }
+.cook-h small { font-size: 14px; font-weight: 400; color: var(--muted); margin-left: 6px; }
+.cook-ing {
+  display: block; width: 100%; text-align: left; font-size: 19px; line-height: 1.35;
+  background: none; border: 0; border-bottom: 1px solid var(--line); padding: 11px 4px;
+}
+.cook-ing.done { color: var(--muted); text-decoration: line-through; text-decoration-thickness: 2px; }
+.cook-steps li { font-size: 20px; line-height: 1.5; padding: 16px 8px 16px 50px; max-width: none; }
+.cook-steps li::before { top: 16px; width: 32px; height: 32px; font-size: 16px; }
+.cook-steps li.next { background: var(--surface); border-radius: var(--radius-row); }
+.cook-steps li.next::before { background: var(--sticker); color: var(--sticker-ink); }
+.cook-steps li.step-group { font-size: 16px; padding: 18px 4px 2px; }
+.cook-end { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 26px 0 12px; }
+@media (min-width: 820px) {     /* tablet or laptop on the counter: ingredients stay in view beside the steps */
+  .cook-cols { display: grid; grid-template-columns: minmax(260px, 1fr) 2fr; gap: 36px; align-items: start; }
+  .cook-ings { position: sticky; top: 72px; max-height: calc(100vh - 90px); overflow-y: auto; }
+}
+
 /* ---- Shortcut setup help ------------------------------------------------- */
 .howto { padding-left: 22px; margin: 8px 0 12px; }
 .howto li { margin: 8px 0; }

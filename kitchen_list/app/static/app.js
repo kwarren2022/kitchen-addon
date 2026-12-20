@@ -18,7 +18,11 @@ const S = {
 // What the iPhone Shortcut runs on the Safari page (the "Run JavaScript on Web Page" action).
 // Safari already loaded the page, so sites that turn away the app's own requests still work.
 const SHORTCUT_JS = "completion(JSON.stringify({kitchenList: 1, url: location.href, html: document.documentElement.outerHTML}));";
-const HA_APP_URL = "homeassistant://navigate/hassio/ingress/d612428c_kitchen_list";
+// The sidebar panel's own address (the "Groceries" entry), not /hassio/ingress/..., which is the app's
+// settings-side page and doesn't open from a Shortcut.
+const HA_APP_URL = "homeassistant://navigate/d612428c_kitchen_list";
+// Which tab to show when the app opens without a page in the address (from the sidebar or the Shortcut).
+const TABS = ["list", "cook", "recipes"];
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -29,6 +33,8 @@ const ICON = {
   back: '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>',
   plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>',
+  pot: '<svg viewBox="0 0 24 24"><path d="M3 10h18M5 10v7a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-7M2 10h2M20 10h2M9 6c0-1 1-1.5 1-2.5M14 6c0-1 1-1.5 1-2.5"/></svg>',
+  close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
 };
 
 // ---- network ---------------------------------------------------------------
@@ -160,7 +166,9 @@ async function refresh() {
       if (r.name === "list") paintList();
       if (r.name === "recipes") loadRecipes();
       // Repaint only when the recipes changed, so ticks someone is making aren't wiped by another phone.
-      if (r.name === "coming-up" && plannedBefore !== S.planned.map((p) => p.id).join()) renderComingUp();
+      const plannedChanged = plannedBefore !== S.planned.map((p) => p.id).join();
+      if (r.name === "coming-up" && plannedChanged) renderComingUp();
+      if (r.name === "cook" && plannedChanged) renderCookList();
     } catch (e) {
       if (!S.rev) $("#view").innerHTML = `<div class="empty"><strong>Can't load your list</strong>${esc(e.message)}</div>`;
     } finally {
@@ -175,9 +183,11 @@ function route() {
   const h = location.hash.replace(/^#\/?/, "");
   let m;
   if (h === "recipes") return { name: "recipes" };
+  if (h === "cook") return { name: "cook" };
   if (h === "coming-up") return { name: "coming-up" };
   if (h === "recipe/new") return { name: "editor", id: null };
   if ((m = h.match(/^recipe\/(\d+)\/edit$/))) return { name: "editor", id: Number(m[1]) };
+  if ((m = h.match(/^recipe\/(\d+)\/cook$/))) return { name: "cooking", id: Number(m[1]) };
   if ((m = h.match(/^recipe\/(\d+)$/))) return { name: "recipe", id: Number(m[1]) };
   return { name: "list" };
 }
@@ -185,14 +195,19 @@ function route() {
 function render() {
   closeSheet();
   const r = route();
-  const tab = r.name === "list" ? "list" : "recipes";
+  const tab = r.name === "list" ? "list" : (r.name === "cook" || r.name === "coming-up") ? "cook" : "recipes";
+  if (TABS.includes(r.name)) localStorage.setItem("lastTab", r.name);
   document.querySelectorAll(".tabs a").forEach((a) =>
     a.dataset.tab === tab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
+  document.body.classList.toggle("cooking", r.name === "cooking");
+  if (r.name !== "cooking") setWake(false);
   window.scrollTo(0, 0);
   if (r.name === "list") renderList();
   else if (r.name === "recipes") renderRecipes();
+  else if (r.name === "cook") renderCookList();
   else if (r.name === "coming-up") renderComingUp();
   else if (r.name === "recipe") renderRecipe(r.id);
+  else if (r.name === "cooking") renderCooking(r.id);
   else renderEditor(r.id);
 }
 window.addEventListener("hashchange", render);
@@ -626,12 +641,15 @@ function openAddRecipe() {
 }
 
 let wakeLock = null;
-async function setWake(on) {
+async function setWake(on, quiet = false) {
   try {
-    if (on && "wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen");
-    else if (wakeLock) { await wakeLock.release(); wakeLock = null; }
+    if (on) {
+      if (wakeLock && !wakeLock.released) return;
+      if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen");
+      else if (!quiet) toast("This phone won't let the page keep the screen on.", true);
+    } else if (wakeLock) { const w = wakeLock; wakeLock = null; await w.release(); }
   } catch {
-    toast("This phone won't let the page keep the screen on.", true);
+    if (!quiet) toast("This phone won't let the page keep the screen on.", true);
   }
 }
 
@@ -669,8 +687,11 @@ async function renderRecipe(id) {
     ${r.description ? `<p class="recipe-desc">${esc(r.description)}</p>` : ""}
     ${r.source_url ? `<p class="source">From <a href="${esc(r.source_url)}" target="_blank" rel="noopener">${esc(new URL(r.source_url, location.href).hostname.replace(/^www\./, ""))}</a></p>` : ""}
     ${r.tags.length ? `<div class="tags">${r.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
-    <button class="btn plan-btn${r.planned_at ? " btn-primary" : ""}" id="plan" aria-pressed="${!!r.planned_at}">
-      ${r.planned_at ? `${ICON.check} Want to cook` : `${ICON.plus} Want to cook`}</button>
+    <div class="recipe-actions">
+      <a class="btn-sticker cook-go" href="#/recipe/${r.id}/cook">${ICON.pot} Start cooking</a>
+      <button class="btn plan-btn${r.planned_at ? " btn-primary" : ""}" id="plan" aria-pressed="${!!r.planned_at}">
+        ${r.planned_at ? `${ICON.check} Want to cook` : `${ICON.plus} Want to cook`}</button>
+    </div>
     ${r.planned_at && r.planned_by && r.planned_by !== S.me ? `<small class="plan-by">Picked by ${esc(r.planned_by)}</small>` : ""}
 
     <h2 class="section-h">Ingredients
@@ -753,12 +774,12 @@ async function renderComingUp() {
     return;
   }
   if (route().name !== "coming-up") return;
-  const back = `<div class="top-row" style="padding-top:6px"><button class="back" id="back">${ICON.back} Recipes</button></div>`;
+  const back = `<div class="top-row" style="padding-top:6px"><button class="back" id="back">${ICON.back} Cook</button></div>`;
   if (!recipes.length) {
     $("#view").innerHTML = back + `<h1 class="recipe-title">Coming up</h1>
       <div class="empty"><strong>Nothing coming up</strong>Open a recipe and tap Want to cook. It shows up here,
         and you can add everything you need to a list in one go.</div>`;
-    $("#back").addEventListener("click", () => (location.hash = "#/recipes"));
+    $("#back").addEventListener("click", () => (location.hash = "#/cook"));
     return;
   }
   // selected: recipe id -> Set of ingredient indexes. Everything starts ticked; untick what's in the cupboard.
@@ -766,7 +787,7 @@ async function renderComingUp() {
     new Set(r.ingredients.map((x, i) => (x.startsWith("#") ? null : i)).filter((i) => i !== null))]));
   const listOpts = S.lists.map((l) => `<option value="${l.id}" ${l.id === S.listId ? "selected" : ""}>${esc(l.name)}</option>`).join("");
   $("#view").innerHTML = back + `<div id="cu">
-    <h1 class="recipe-title">Coming up</h1>
+    <h1 class="recipe-title">Shop for Coming up</h1>
     <p class="recipe-desc">Untick what you already have, then add the rest to a list. Tap Cooked it when a meal is done.</p>
     ${recipes.map((r) => `
       <section class="plan" data-r="${r.id}">
@@ -794,7 +815,7 @@ async function renderComingUp() {
     b.disabled = !total();
   };
   paintBtn();
-  $("#back").addEventListener("click", () => (history.length > 1 ? history.back() : (location.hash = "#/recipes")));
+  $("#back").addEventListener("click", () => (location.hash = "#/cook"));
   $("#to-list").addEventListener("change", paintBtn);
   // Listen on #cu, not #view: #view outlives this page and would pile up listeners.
   $("#cu").addEventListener("change", (e) => {
@@ -829,6 +850,146 @@ async function renderComingUp() {
     location.hash = "#/";
   });
 }
+
+// ---- Cook tab: what we want to cook, one tap from cooking it ----------------------
+async function renderCookList() {
+  if (!$("#cook-list")) {
+    $("#view").innerHTML = `
+      <header class="top"><div class="top-row"><h1 class="title">Cook</h1></div></header>
+      <div id="cook-list"><div class="empty">Loading…</div></div>`;
+  }
+  let recipes;
+  try {
+    recipes = (await api("GET", "api/planned")).recipes;
+  } catch (e) {
+    $("#cook-list").innerHTML = `<div class="empty"><strong>Can't load what's coming up</strong>${esc(e.message)}</div>`;
+    return;
+  }
+  const box = $("#cook-list");
+  if (!box || route().name !== "cook") return;
+  if (!recipes.length) {
+    box.innerHTML = `<div class="empty"><strong>Nothing to cook yet</strong>Open a recipe and tap
+      <b>Want to cook</b>. It shows up here for everyone in the house.
+      <p><a class="btn" href="#/recipes" style="display:inline-flex;align-items:center;text-decoration:none">Go to recipes</a></p></div>`;
+    return;
+  }
+  box.innerHTML = `
+    <a class="plan-banner" href="#/coming-up">
+      <span><b>${recipes.length} ${recipes.length === 1 ? "meal" : "meals"} coming up.</b> Add what you need to a list.</span>
+      <span class="plan-banner-go">Shop for these ›</span></a>
+    <ul class="cook-rows">${recipes.map((r) => `
+      <li class="cook-row">
+        <a class="cook-row-main" href="#/recipe/${r.id}">
+          <span class="cook-thumb">${r.image ? `<img src="images/${esc(r.image)}" alt="" loading="lazy">` : esc(r.title.trim()[0] || "?").toUpperCase()}</span>
+          <span class="cook-row-text"><b>${esc(r.title)}</b>
+            <small>${[recipeTime(r) && fmtMinutes(recipeTime(r)),
+              r.planned_by && r.planned_by !== S.me && `Picked by ${esc(r.planned_by)}`].filter(Boolean).join(" · ")}</small></span>
+        </a>
+        <div class="cook-row-actions">
+          <a class="btn-sticker cook-go" href="#/recipe/${r.id}/cook">${ICON.pot} Cook</a>
+          <button class="link-btn" data-cooked="${r.id}">Cooked it</button>
+        </div>
+      </li>`).join("")}</ul>`;
+  box.querySelectorAll("[data-cooked]").forEach((b) => b.addEventListener("click", async () => {
+    const ok = await attempt(() => api("PUT", `api/recipes/${b.dataset.cooked}/planned`, { planned: false }));
+    if (ok) { toast("Nice. Taken off Coming up"); S.recipes = null; refresh(); renderCookList(); }
+  }));
+}
+
+// ---- cook mode: big ingredients and steps, screen kept on, progress remembered ----
+async function renderCooking(id) {
+  $("#view").innerHTML = `<div class="empty">Loading…</div>`;
+  let r;
+  try {
+    r = await api("GET", `api/recipes/${id}`);
+  } catch (e) {
+    $("#view").innerHTML = `<button class="back" onclick="location.hash='#/cook'">${ICON.back} Cook</button>
+      <div class="empty"><strong>Can't open this recipe</strong>${esc(e.message)}</div>`;
+    return;
+  }
+  if (route().name !== "cooking" || route().id !== id) return;
+  // Ticks survive the screen locking or a trip to another app; they clear when you finish.
+  const key = `cook:${id}`;
+  const saved = JSON.parse(sessionStorage.getItem(key) || "{}");
+  const ingDone = new Set(saved.ings || []), stepDone = new Set(saved.steps || []);
+  const save = () => sessionStorage.setItem(key, JSON.stringify({ ings: [...ingDone], steps: [...stepDone] }));
+  const facts = [r.servings && `Makes ${esc(r.servings)}`, recipeTime(r) && fmtMinutes(recipeTime(r))].filter(Boolean);
+  const head = (x) => esc(x.replace(/^#+\s*/, ""));
+
+  $("#view").innerHTML = `
+    <header class="cook-top">
+      <button class="icon-btn" id="cook-exit" aria-label="Stop cooking">${ICON.close}</button>
+      <div class="cook-top-text"><h1>${esc(r.title)}</h1>${facts.length ? `<small>${facts.join(" · ")}</small>` : ""}</div>
+    </header>
+    <div class="cook-cols">
+      <section class="cook-ings" aria-labelledby="ci-h">
+        <h2 id="ci-h" class="cook-h">Ingredients</h2>
+        ${r.ingredients.map((x, i) => x.startsWith("#") ? `<div class="ing-group">${head(x)}</div>`
+          : `<button class="cook-ing${ingDone.has(i) ? " done" : ""}" data-i="${i}" aria-pressed="${ingDone.has(i)}">${esc(x)}</button>`).join("")
+          || '<p class="recipe-desc">No ingredients written down.</p>'}
+      </section>
+      <section class="cook-steps-wrap" aria-labelledby="cs-h">
+        <h2 id="cs-h" class="cook-h">Steps <small>Tap a step when it's done</small></h2>
+        <ol class="steps cook-steps" id="cook-steps">${r.instructions.map((s, i) => s.startsWith("#")
+          ? `<li class="step-group">${head(s)}</li>`
+          : `<li data-i="${i}" class="${stepDone.has(i) ? "done" : ""}">${esc(s)}</li>`).join("")}</ol>
+        ${r.instructions.length ? "" : '<p class="recipe-desc">No steps written down.</p>'}
+        ${r.notes ? `<h2 class="cook-h">Notes</h2><p class="notes">${esc(r.notes)}</p>` : ""}
+        <div class="cook-end">
+          ${r.planned_at ? `<button class="btn-sticker" id="cook-cooked">Cooked it, take it off Coming up</button>` : ""}
+          <button class="btn" id="cook-finish">${r.planned_at ? "Close" : "Done cooking"}</button>
+          <button class="link-btn" id="cook-reset">Start over</button>
+        </div>
+      </section>
+    </div>`;
+
+  // The next step to do gets the yellow marker, so a glance from the stove finds your place.
+  const markNext = () => {
+    const lis = [...document.querySelectorAll("#cook-steps li[data-i]")];
+    lis.forEach((li) => li.classList.remove("next"));
+    lis.find((li) => !li.classList.contains("done"))?.classList.add("next");
+  };
+  markNext();
+  setWake(true, true);  // cook mode always tries; phones that can't just carry on
+
+  const leave = () => (history.length > 1 ? history.back() : (location.hash = `#/recipe/${id}`));
+  $("#cook-exit").addEventListener("click", leave);
+  $("#cook-finish").addEventListener("click", () => { sessionStorage.removeItem(key); leave(); });
+  $("#cook-reset").addEventListener("click", () => { sessionStorage.removeItem(key); renderCooking(id); });
+  $("#cook-cooked")?.addEventListener("click", async () => {
+    const ok = await attempt(() => api("PUT", `api/recipes/${id}/planned`, { planned: false }));
+    if (!ok) return;
+    sessionStorage.removeItem(key);
+    toast("Nice. Taken off Coming up");
+    S.recipes = null;
+    refresh();
+    location.hash = "#/cook";
+  });
+  document.querySelector(".cook-ings").addEventListener("click", (e) => {
+    const b = e.target.closest(".cook-ing");
+    if (!b) return;
+    const i = Number(b.dataset.i);
+    const on = !ingDone.has(i);
+    on ? ingDone.add(i) : ingDone.delete(i);
+    b.classList.toggle("done", on);
+    b.setAttribute("aria-pressed", on);
+    save();
+  });
+  $("#cook-steps").addEventListener("click", (e) => {
+    const li = e.target.closest("li[data-i]");
+    if (!li) return;
+    const i = Number(li.dataset.i);
+    const on = !stepDone.has(i);
+    on ? stepDone.add(i) : stepDone.delete(i);
+    li.classList.toggle("done", on);
+    save();
+    markNext();
+  });
+}
+// The phone drops the screen-on lock whenever the app is put away; take it again on return.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && route().name === "cooking") setWake(true, true);
+});
 
 async function renderEditor(id) {
   let r = { title: "", servings: "", prep_time: null, cook_time: null, total_time: null, ingredients: [],
@@ -900,6 +1061,12 @@ async function renderEditor(id) {
 }
 
 // ---- start -------------------------------------------------------------------
+// Opened from the sidebar or the Shortcut, the address has no page in it: go back to the tab used last,
+// so someone who was on Cook or Recipes lands there, and someone shopping lands on the list.
+if (!location.hash.replace(/^#\/?/, "")) {
+  const last = localStorage.getItem("lastTab");
+  if (TABS.includes(last) && last !== "list") history.replaceState(null, "", `#/${last}`);
+}
 render();
 refresh();
 sync.connect();
