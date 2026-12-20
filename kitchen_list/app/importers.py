@@ -84,8 +84,9 @@ def from_url(url: str) -> dict:
     host = urlparse(url).netloc.removeprefix("www.")
     if resp.status_code in (401, 403, 429):
         # Many recipe blogs sit behind bot protection that turns away every app, print views included.
-        raise ImportError_(f"{host} doesn't let apps read its recipes. Write the recipe instead: "
-                           "copy the ingredients and steps from the page and paste them in.")
+        raise ImportError_(f"{host} doesn't let apps read its recipes from a link. On iPhone, open the recipe "
+                           "in Safari and use the Add to Kitchen List Shortcut (see Set up the Shortcut below), "
+                           "or write the recipe in.")
     if resp.status_code == 404:
         raise ImportError_(f"{host} says that page doesn't exist. Check the link.")
     if resp.status_code >= 400:

@@ -212,8 +212,11 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     for mod in [m for m in sys.modules if m == "app.main"]:
         del sys.modules[mod]
+    import importlib
     from fastapi.testclient import TestClient
-    from app import main
+    # import_module, not "from app import main": that would hand back the package's cached
+    # attribute, and every test would share the first test's database.
+    main = importlib.import_module("app.main")
     monkeypatch.setattr(main.importers, "download_image", lambda url: (PNG_1PX, "image/png"))
     return TestClient(main.app, headers={"X-Remote-User-Display-Name": "Sam"})
 
@@ -291,6 +294,59 @@ def test_recipe_url_import_and_add_to_list(client, monkeypatch):
     assert client.get(f"/images/{r['image']}").status_code == 404
     # Items stay on the list after the recipe is deleted.
     assert any(i["name"] == "Ground beef" for i in client.get("/api/state").json()["items"])
+
+
+def test_import_page_from_shortcut(client):
+    # What the iPhone Shortcut sends: the page Safari loaded, so blocked sites still import.
+    body = {"url": "https://blocked.example/chili?utm_source=x", "html": RECIPE_HTML}
+    out = client.post("/api/recipes/import-page", json=body)
+    assert out.status_code == 201, out.text
+    rid = out.json()["id"]
+    assert client.get(f"/api/recipes/{rid}").json()["title"] == "Weeknight Chili"
+    assert client.post("/api/recipes/import-page", json=body).json() == {"id": rid, "existing": True}
+    bad = client.post("/api/recipes/import-page", json={"url": "https://x.example/a", "html": "<html>no recipe here</html>"})
+    assert bad.status_code == 422 and "recipe" in bad.json()["detail"]
+    assert client.post("/api/recipes/import-page", json={"url": "javascript:alert(1)", "html": RECIPE_HTML}).status_code == 422
+
+
+def test_want_to_cook(client):
+    a = client.post("/api/recipes", json={"title": "Tacos", "ingredients": ["1 lb beef", "# Toppings", "cheese"]}).json()["id"]
+    b = client.post("/api/recipes", json={"title": "Soup", "ingredients": ["2 carrots"]}).json()["id"]
+    assert client.get("/api/state").json()["planned"] == []
+
+    assert client.put(f"/api/recipes/{b}/planned", json={"planned": True}).status_code == 200
+    assert client.put(f"/api/recipes/{a}/planned", json={"planned": True}).status_code == 200
+    # Marking again keeps its place in line.
+    client.put(f"/api/recipes/{b}/planned", json={"planned": True})
+    assert [p["title"] for p in client.get("/api/state").json()["planned"]] == ["Soup", "Tacos"]
+
+    full = client.get("/api/planned").json()["recipes"]
+    assert full[1]["ingredients"] == ["1 lb beef", "# Toppings", "cheese"] and full[1]["planned_by"] == "Sam"
+    listed = {r["title"]: r["planned_at"] for r in client.get("/api/recipes").json()["recipes"]}
+    assert listed["Tacos"] and listed["Soup"]
+
+    client.put(f"/api/recipes/{b}/planned", json={"planned": False})  # cooked it
+    assert [p["title"] for p in client.get("/api/state").json()["planned"]] == ["Tacos"]
+    assert client.get(f"/api/recipes/{b}").json()["planned_at"] is None
+    assert client.put("/api/recipes/9999/planned", json={"planned": True}).status_code == 404
+
+
+def test_old_database_is_upgraded(tmp_path):
+    """A 0.1.x database (schema 1) gains the want-to-cook columns and keeps its recipes."""
+    import sqlite3
+    from app import db as dbmod
+    path = tmp_path / "kitchen.db"
+    old = sqlite3.connect(path)
+    old.executescript(dbmod.SCHEMA)
+    old.execute("INSERT INTO meta(key, value) VALUES ('schema_version', '1')")
+    old.execute("INSERT INTO recipes(title, created_at, updated_at) VALUES ('Old favorite', 'x', 'x')")
+    old.commit()
+    old.close()
+    d = dbmod.Database(path)
+    assert d._one("SELECT value FROM meta WHERE key = 'schema_version'")[0] == str(dbmod.SCHEMA_VERSION)
+    d.set_planned(1, True, "Sam")
+    assert d.planned() == [{"id": 1, "title": "Old favorite"}]
+    dbmod.Database(path)  # opening again doesn't re-run the upgrade
 
 
 def test_file_import_export_roundtrip(client):

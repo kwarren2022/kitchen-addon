@@ -12,7 +12,13 @@ const S = {
   recipes: null,
   recipeQuery: "",
   justDone: null,
+  planned: [],  // [{id, title}] on the want-to-cook list, in the order they were picked
 };
+
+// What the iPhone Shortcut runs on the Safari page (the "Run JavaScript on Web Page" action).
+// Safari already loaded the page, so sites that turn away the app's own requests still work.
+const SHORTCUT_JS = "completion(JSON.stringify({kitchenList: 1, url: location.href, html: document.documentElement.outerHTML}));";
+const HA_APP_URL = "homeassistant://navigate/hassio/ingress/d612428c_kitchen_list";
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -147,10 +153,14 @@ async function refresh() {
       S.listId = st.list_id;
       S.items = st.items;
       S.categories = st.categories;
+      const plannedBefore = S.planned.map((p) => p.id).join();
+      S.planned = st.planned || [];
       localStorage.setItem("listId", S.listId);
       const r = route();
       if (r.name === "list") paintList();
       if (r.name === "recipes") loadRecipes();
+      // Repaint only when the recipes changed, so ticks someone is making aren't wiped by another phone.
+      if (r.name === "coming-up" && plannedBefore !== S.planned.map((p) => p.id).join()) renderComingUp();
     } catch (e) {
       if (!S.rev) $("#view").innerHTML = `<div class="empty"><strong>Can't load your list</strong>${esc(e.message)}</div>`;
     } finally {
@@ -165,6 +175,7 @@ function route() {
   const h = location.hash.replace(/^#\/?/, "");
   let m;
   if (h === "recipes") return { name: "recipes" };
+  if (h === "coming-up") return { name: "coming-up" };
   if (h === "recipe/new") return { name: "editor", id: null };
   if ((m = h.match(/^recipe\/(\d+)\/edit$/))) return { name: "editor", id: Number(m[1]) };
   if ((m = h.match(/^recipe\/(\d+)$/))) return { name: "recipe", id: Number(m[1]) };
@@ -180,6 +191,7 @@ function render() {
   window.scrollTo(0, 0);
   if (r.name === "list") renderList();
   else if (r.name === "recipes") renderRecipes();
+  else if (r.name === "coming-up") renderComingUp();
   else if (r.name === "recipe") renderRecipe(r.id);
   else renderEditor(r.id);
 }
@@ -278,12 +290,15 @@ function paintList() {
   const left = open.filter((i) => !i.checked).length;
   $("#count").textContent = left ? `${left} left` : "All done";
 
+  const banner = S.planned.length ? `<a class="plan-banner" href="#/coming-up">
+      <span><b>Coming up:</b> ${esc(S.planned.map((p) => p.title).join(", "))}</span>
+      <span class="plan-banner-go">Shop for these ›</span></a>` : "";
   if (!S.items.length) {
-    body.innerHTML = `<div class="empty"><strong>Nothing on ${esc(list.name)} yet</strong>
+    body.innerHTML = banner + `<div class="empty"><strong>Nothing on ${esc(list.name)} yet</strong>
       Type an item above, or open a recipe and add its ingredients.</div>`;
     return;
   }
-  let html = "";
+  let html = banner;
   for (const cat of S.categories) {
     const group = open.filter((i) => i.category === cat);
     if (!group.length) continue;
@@ -462,17 +477,74 @@ function paintRecipes() {
       : `<div class="empty"><strong>Your recipe box is empty</strong>Paste a link from any recipe site, or import your Mela or Paprika recipes.</div>`;
     return;
   }
-  grid.innerHTML = `<div class="grid">${S.recipes.map((r) => `
+  const card = (r) => `
     <a class="card" href="#/recipe/${r.id}">
       <div class="card-img">${r.image ? `<img src="images/${esc(r.image)}" alt="" loading="lazy">` : esc(r.title.trim()[0] || "?").toUpperCase()}</div>
       <h3>${r.favorite ? "★ " : ""}${esc(r.title)}</h3>
       ${recipeTime(r) ? `<p>${fmtMinutes(recipeTime(r))}</p>` : ""}
-    </a>`).join("")}</div>`;
+    </a>`;
+  // While searching, show every match in one grid. Otherwise the want-to-cook recipes sit on top.
+  const planned = S.recipeQuery ? [] : S.recipes.filter((r) => r.planned_at)
+    .sort((a, b) => a.planned_at.localeCompare(b.planned_at));
+  const rest = S.recipes.filter((r) => !planned.includes(r));
+  grid.innerHTML = (planned.length ? `
+      <h2 class="section-h">Coming up <a class="link-btn" href="#/coming-up">Shop for these</a></h2>
+      <div class="grid" style="margin-top:4px">${planned.map(card).join("")}</div>
+      ${rest.length ? `<h2 class="section-h">All recipes</h2>` : ""}` : "")
+    + (rest.length ? `<div class="grid"${planned.length ? ' style="margin-top:4px"' : ""}>${rest.map(card).join("")}</div>` : "");
+}
+
+// ---- import from Safari via the iPhone Shortcut ------------------------------
+async function importPasted(text) {
+  text = (text || "").trim();
+  let page = null;
+  try { page = JSON.parse(text); } catch { /* not from the Shortcut */ }
+  if (page && page.kitchenList && page.url && page.html) {
+    return api("POST", "api/recipes/import-page", { url: page.url, html: page.html });
+  }
+  if (/^https?:\/\//i.test(text)) return api("POST", "api/recipes/import-url", { url: text });
+  throw new ApiError("There's no recipe from the Shortcut to paste. In Safari, open the recipe, tap Share, " +
+    "then tap Add to Kitchen List. Then come back and paste.");
+}
+
+function openShortcutHelp() {
+  openSheet(`
+    <h2>Add recipes from Safari</h2>
+    <p class="hint">Some recipe sites won't let this app read them from a link. This iPhone Shortcut reads the
+      recipe from the page you have open in Safari instead. Set it up once on each iPhone.</p>
+    <ol class="howto">
+      <li>Copy this script: <button class="btn" id="copy-js" type="button">Copy script</button>
+        <textarea class="code" readonly rows="3" aria-label="Shortcut script">${esc(SHORTCUT_JS)}</textarea></li>
+      <li>Open the <b>Shortcuts</b> app, tap <b>+</b>, and name the shortcut <b>Add to Kitchen List</b>.</li>
+      <li>Tap the <b>ⓘ</b> (or the shortcut's name, then <b>Details</b>), turn on <b>Show in Share Sheet</b>, and set it to receive only <b>Safari web pages</b>.</li>
+      <li>Add the action <b>Run JavaScript on Web Page</b>. Delete the sample script and paste the one you copied.</li>
+      <li>Add the action <b>Copy to Clipboard</b>.</li>
+      <li>Add the action <b>Open URLs</b> and type: <code>${esc(HA_APP_URL)}</code></li>
+      <li>On the iPhone, go to <b>Settings › Apps › Shortcuts › Advanced</b> (older iPhones: Settings › Shortcuts › Advanced) and turn on <b>Allow Running Scripts</b>.</li>
+    </ol>
+    <p class="hint"><b>Using it:</b> in Safari, open a recipe, tap <b>Share</b>, tap <b>Add to Kitchen List</b>
+      (the first time, tap <b>Allow</b>). The Home Assistant app opens. Go to Recipes › Add recipe › <b>Paste recipe from Safari</b>.</p>
+    <p class="hint"><b>Sharing it:</b> in Shortcuts, touch and hold the shortcut › Share › <b>Copy iCloud Link</b>, and text the link.
+      Each person still has to turn on Allow Running Scripts on their own iPhone.</p>`,
+  (sheet) => {
+    sheet.querySelector("#copy-js").addEventListener("click", async () => {
+      const box = sheet.querySelector(".code");
+      try { await navigator.clipboard.writeText(SHORTCUT_JS); toast("Script copied"); }
+      catch { box.focus(); box.select(); toast("Tap Copy on the highlighted text"); }
+    });
+  });
 }
 
 function openAddRecipe() {
   openSheet(`
     <h2>Add a recipe</h2>
+    <div class="field"><span>From Safari</span>
+      <button class="btn btn-primary btn-wide" id="paste-go" type="button">Paste recipe from Safari</button>
+      <textarea id="paste-box" rows="2" hidden aria-label="Paste the recipe here"
+        placeholder="Touch and hold here, then tap Paste"></textarea>
+      <small>Run the <b>Add to Kitchen List</b> Shortcut from Safari's Share button first.
+        <button class="link-btn" id="sc-help" type="button" style="padding:4px 0">Set up the Shortcut</button></small>
+    </div>
     <form id="url-form" autocomplete="off">
       <label class="field"><span>From a website</span>
         <div class="add-bar" style="margin:0">
@@ -488,6 +560,37 @@ function openAddRecipe() {
     <hr class="divider">
     <a class="btn" href="#/recipe/new" style="display:inline-flex;align-items:center;text-decoration:none">Write a recipe</a>`,
   (sheet) => {
+    const pasteBtn = sheet.querySelector("#paste-go");
+    const pasteBox = sheet.querySelector("#paste-box");
+    const runPaste = async (text) => {
+      pasteBtn.disabled = true;
+      pasteBtn.textContent = "Importing…";
+      const out = await attempt(() => importPasted(text));
+      pasteBtn.disabled = false;
+      pasteBtn.textContent = "Paste recipe from Safari";
+      if (!out) return;
+      closeSheet();
+      toast(out.existing ? "You already have this recipe" : "Recipe added");
+      location.hash = `#/recipe/${out.id}`;
+    };
+    pasteBtn.addEventListener("click", async () => {
+      let text = null;
+      try { text = await navigator.clipboard.readText(); } catch { /* not allowed here */ }
+      if (text) return runPaste(text);
+      // The Home Assistant app (or a plain-http address) may not let pages read the clipboard.
+      // A paste into a box always works.
+      pasteBox.hidden = false;
+      pasteBox.focus();
+      toast("Touch and hold the box, then tap Paste");
+    });
+    pasteBox.addEventListener("paste", (e) => {
+      const text = e.clipboardData?.getData("text");
+      if (!text) return;
+      e.preventDefault();
+      pasteBox.value = "";
+      runPaste(text);
+    });
+    sheet.querySelector("#sc-help").addEventListener("click", openShortcutHelp);
     sheet.querySelector("#url-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const go = sheet.querySelector("#url-go");
@@ -566,6 +669,9 @@ async function renderRecipe(id) {
     ${r.description ? `<p class="recipe-desc">${esc(r.description)}</p>` : ""}
     ${r.source_url ? `<p class="source">From <a href="${esc(r.source_url)}" target="_blank" rel="noopener">${esc(new URL(r.source_url, location.href).hostname.replace(/^www\./, ""))}</a></p>` : ""}
     ${r.tags.length ? `<div class="tags">${r.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
+    <button class="btn plan-btn${r.planned_at ? " btn-primary" : ""}" id="plan" aria-pressed="${!!r.planned_at}">
+      ${r.planned_at ? `${ICON.check} Want to cook` : `${ICON.plus} Want to cook`}</button>
+    ${r.planned_at && r.planned_by && r.planned_by !== S.me ? `<small class="plan-by">Picked by ${esc(r.planned_by)}</small>` : ""}
 
     <h2 class="section-h">Ingredients
       ${selected.size ? `<button class="link-btn" id="sel-toggle">Select none</button>` : ""}</h2>
@@ -624,6 +730,103 @@ async function renderRecipe(id) {
   $("#fav").addEventListener("click", async () => {
     const ok = await attempt(() => api("PATCH", `api/recipes/${r.id}`, { favorite: !r.favorite }));
     if (ok) renderRecipe(r.id);
+  });
+  $("#plan").addEventListener("click", async () => {
+    const on = !r.planned_at;
+    const ok = await attempt(() => api("PUT", `api/recipes/${r.id}/planned`, { planned: on }));
+    if (!ok) return;
+    toast(on ? "Added to Coming up" : "Taken off Coming up");
+    S.recipes = null;
+    renderRecipe(r.id);
+    refresh();
+  });
+}
+
+// ---- coming up: the want-to-cook list, and shopping for it --------------------
+async function renderComingUp() {
+  $("#view").innerHTML = `<div class="empty">Loading…</div>`;
+  let recipes;
+  try {
+    recipes = (await api("GET", "api/planned")).recipes;
+  } catch (e) {
+    $("#view").innerHTML = `<div class="empty"><strong>Can't load Coming up</strong>${esc(e.message)}</div>`;
+    return;
+  }
+  if (route().name !== "coming-up") return;
+  const back = `<div class="top-row" style="padding-top:6px"><button class="back" id="back">${ICON.back} Recipes</button></div>`;
+  if (!recipes.length) {
+    $("#view").innerHTML = back + `<h1 class="recipe-title">Coming up</h1>
+      <div class="empty"><strong>Nothing coming up</strong>Open a recipe and tap Want to cook. It shows up here,
+        and you can add everything you need to a list in one go.</div>`;
+    $("#back").addEventListener("click", () => (location.hash = "#/recipes"));
+    return;
+  }
+  // selected: recipe id -> Set of ingredient indexes. Everything starts ticked; untick what's in the cupboard.
+  const selected = new Map(recipes.map((r) => [r.id,
+    new Set(r.ingredients.map((x, i) => (x.startsWith("#") ? null : i)).filter((i) => i !== null))]));
+  const listOpts = S.lists.map((l) => `<option value="${l.id}" ${l.id === S.listId ? "selected" : ""}>${esc(l.name)}</option>`).join("");
+  $("#view").innerHTML = back + `<div id="cu">
+    <h1 class="recipe-title">Coming up</h1>
+    <p class="recipe-desc">Untick what you already have, then add the rest to a list. Tap Cooked it when a meal is done.</p>
+    ${recipes.map((r) => `
+      <section class="plan" data-r="${r.id}">
+        <div class="plan-head">
+          <h2><a href="#/recipe/${r.id}">${esc(r.title)}</a></h2>
+          <button class="link-btn" data-cooked="${r.id}">Cooked it</button>
+        </div>
+        ${r.planned_by && r.planned_by !== S.me ? `<small class="plan-by">Picked by ${esc(r.planned_by)}</small>` : ""}
+        ${r.ingredients.map((x, i) => x.startsWith("#")
+          ? `<div class="ing-group">${esc(x.replace(/^#+\s*/, ""))}</div>`
+          : `<label class="ing"><input type="checkbox" data-r="${r.id}" data-i="${i}" checked><span>${esc(x)}</span></label>`).join("")
+          || '<p class="recipe-desc">No ingredients written down.</p>'}
+      </section>`).join("")}
+    <div class="add-ings">
+      <label class="visually-hidden" for="to-list">List</label>
+      <select id="to-list">${listOpts}</select>
+      <button class="btn-sticker" id="add-ings"></button>
+    </div></div>`;
+
+  const total = () => [...selected.values()].reduce((n, s) => n + s.size, 0);
+  const paintBtn = () => {
+    const b = $("#add-ings");
+    const name = $("#to-list").selectedOptions[0]?.textContent || "list";
+    b.textContent = total() ? `Add ${total()} to ${name}` : "Pick ingredients to add";
+    b.disabled = !total();
+  };
+  paintBtn();
+  $("#back").addEventListener("click", () => (history.length > 1 ? history.back() : (location.hash = "#/recipes")));
+  $("#to-list").addEventListener("change", paintBtn);
+  // Listen on #cu, not #view: #view outlives this page and would pile up listeners.
+  $("#cu").addEventListener("change", (e) => {
+    const cb = e.target.closest("input[data-r]");
+    if (!cb) return;
+    const set = selected.get(Number(cb.dataset.r));
+    cb.checked ? set.add(Number(cb.dataset.i)) : set.delete(Number(cb.dataset.i));
+    cb.closest(".ing").classList.toggle("off", !cb.checked);
+    paintBtn();
+  });
+  $("#cu").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-cooked]");
+    if (!b) return;
+    const ok = await attempt(() => api("PUT", `api/recipes/${b.dataset.cooked}/planned`, { planned: false }));
+    if (ok) { toast("Nice. Taken off Coming up"); S.recipes = null; refresh(); }
+  });
+  $("#add-ings").addEventListener("click", async () => {
+    const btn = $("#add-ings");
+    btn.disabled = true;
+    const listId = Number($("#to-list").value);
+    const name = $("#to-list").selectedOptions[0].textContent;
+    let added = 0, merged = 0;
+    for (const r of recipes) {
+      const lines = [...selected.get(r.id)].sort((a, b) => a - b).map((i) => r.ingredients[i]);
+      if (!lines.length) continue;
+      // One request per recipe, so each item on the list says which meal it's for.
+      const out = await attempt(() => api("POST", `api/recipes/${r.id}/to-list`, { list_id: listId, ingredients: lines }));
+      if (!out) { btn.disabled = false; refresh(); return; }
+      added += out.added; merged += out.merged;
+    }
+    toast(`Added ${added + merged} to ${name}${merged ? ` (${merged} combined with items already there)` : ""}`);
+    location.hash = "#/";
   });
 }
 

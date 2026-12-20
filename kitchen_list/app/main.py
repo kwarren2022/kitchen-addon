@@ -18,11 +18,12 @@ from starlette.concurrency import run_in_threadpool
 from . import importers, parsing
 from .db import Database, NotFound
 
-VERSION = "0.1.1"
+VERSION = "0.2.0"
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 IMAGE_DIR = DATA_DIR / "images"
 STATIC_DIR = Path(__file__).parent / "static"
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+MAX_PAGE_CHARS = 8 * 1024 * 1024  # a saved recipe page; the big ones are ~2 MB
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper(),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -131,6 +132,7 @@ async def state(request: Request, list_id: str = ""):
         "list_id": chosen,
         "items": db.items(chosen),
         "categories": parsing.CATEGORIES,
+        "planned": db.planned(),
     }
 
 
@@ -240,6 +242,16 @@ class RecipePatch(BaseModel):
 
 class UrlIn(BaseModel):
     url: str = Field(min_length=4, max_length=2000)
+
+
+class PageIn(BaseModel):
+    """A page the iPhone Shortcut read in Safari, pasted into the app."""
+    url: str = Field(min_length=4, max_length=2000)
+    html: str = Field(min_length=20, max_length=MAX_PAGE_CHARS)
+
+
+class PlanIn(BaseModel):
+    planned: bool
 
 
 class ToListIn(BaseModel):
@@ -357,6 +369,32 @@ async def import_url(body: UrlIn):
     rid = await run_in_threadpool(_store_imported, recipe)
     await hub.changed()
     return {"id": rid, "existing": False}
+
+
+@app.post("/api/recipes/import-page", status_code=201)
+async def import_page(body: PageIn):
+    """Import from a page's HTML that the phone already loaded (iPhone Shortcut from Safari's share sheet).
+    Works for sites that turn away the app's own requests, since the person's browser fetched the page."""
+    url = importers.check_url(body.url)
+    recipe = await run_in_threadpool(importers.from_html, body.html, url)
+    existing = db.find_recipe_by_url(recipe["source_url"] or url) or db.find_recipe_by_url(url)
+    if existing:
+        return JSONResponse({"id": existing, "existing": True}, 200)
+    rid = await run_in_threadpool(_store_imported, recipe)
+    await hub.changed()
+    return {"id": rid, "existing": False}
+
+
+@app.get("/api/planned")
+async def planned():
+    return {"recipes": db.planned(full=True)}
+
+
+@app.put("/api/recipes/{recipe_id}/planned")
+async def set_planned(recipe_id: int, body: PlanIn, request: Request):
+    db.set_planned(recipe_id, body.planned, current_user(request))
+    await hub.changed()
+    return {"ok": True}
 
 
 @app.post("/api/recipes/import-file")

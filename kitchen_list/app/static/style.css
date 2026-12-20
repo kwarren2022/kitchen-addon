@@ -239,6 +239,35 @@ a { color: inherit; }
 .btn-primary { background: var(--sign); color: var(--sign-ink); border-color: var(--sign); }
 .btn-danger { color: var(--danger); }
 .btn:disabled { opacity: .55; }
+.btn-wide { width: 100%; }
+
+/* ---- want to cook / coming up ------------------------------------------- */
+.plan-btn { display: inline-flex; align-items: center; gap: 6px; margin-top: 14px; }
+.plan-btn svg { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.plan-by { display: block; color: var(--muted); font-size: 14px; margin-top: 4px; }
+.plan-banner {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px;
+  margin-top: 14px; padding: 10px 14px; text-decoration: none;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-row);
+}
+.plan-banner-go { color: var(--sign); font-weight: 700; white-space: nowrap; }
+@media (prefers-color-scheme: dark) { .plan-banner-go { color: #7fd1a6; } }  /* same as .link-btn */
+.plan { margin-top: 22px; }
+.plan-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.plan-head h2 { font-size: 21px; font-weight: 800; margin: 0; }
+.plan-head a { text-decoration: none; }
+.plan-head .link-btn { flex: none; white-space: nowrap; }
+
+/* ---- Shortcut setup help ------------------------------------------------- */
+.howto { padding-left: 22px; margin: 8px 0 12px; }
+.howto li { margin: 8px 0; }
+.howto .btn { height: 40px; margin: 4px 0; }
+.code, .howto code {
+  font: 13px/1.4 ui-monospace, "Cascadia Mono", Menlo, monospace; word-break: break-all;
+  background: var(--paper); border: 1px solid var(--line); border-radius: 8px;
+}
+.code { display: block; width: 100%; padding: 8px; resize: none; }
+.howto code { padding: 1px 4px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chip { border: 2px solid var(--line); background: var(--surface); border-radius: 999px; padding: 7px 13px; font-size: 15px; font-weight: 700; }
 .chip[aria-pressed="true"] { background: var(--sign); border-color: var(--sign); color: var(--sign-ink); }

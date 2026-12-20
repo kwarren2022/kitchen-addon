@@ -9,7 +9,15 @@ from pathlib import Path
 
 from . import parsing
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+
+# Run in order on databases older than SCHEMA_VERSION. Each step only adds; nothing is rewritten.
+MIGRATIONS = {
+    # 0.2.0: the "want to cook" list. NULL = not planned.
+    2: ["ALTER TABLE recipes ADD COLUMN planned_at TEXT",
+        "ALTER TABLE recipes ADD COLUMN planned_by TEXT",
+        "CREATE INDEX IF NOT EXISTS idx_recipes_planned ON recipes(planned_at) WHERE planned_at IS NOT NULL"],
+}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS lists (
@@ -90,15 +98,22 @@ class Database:
         self.lock = threading.RLock()
         with self.lock:
             self.conn.executescript(SCHEMA)
-            self.conn.execute(
-                "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
-                (str(SCHEMA_VERSION),),
-            )
+            # SCHEMA is the version-1 layout; a new database starts at 1 and migrates up like an old one.
+            self.conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '1')")
+            self._migrate()
             if not self.conn.execute("SELECT 1 FROM lists LIMIT 1").fetchone():
                 self.conn.execute(
                     "INSERT INTO lists(name, position, created_at) VALUES ('Groceries', 0, ?)",
                     (now(),),
                 )
+
+    def _migrate(self) -> None:
+        version = int(self._one("SELECT value FROM meta WHERE key = 'schema_version'")[0])
+        for target in sorted(v for v in MIGRATIONS if v > version):
+            with self._tx():
+                for sql in MIGRATIONS[target]:
+                    self.conn.execute(sql)
+                self.conn.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(target),))
 
     # ---- helpers -------------------------------------------------------------
     def _tx(self):
@@ -260,7 +275,7 @@ class Database:
 
     def recipes(self, q: str = "") -> list[dict]:
         with self.lock:
-            sql = "SELECT id, title, image, total_time, prep_time, cook_time, tags, favorite FROM recipes"
+            sql = "SELECT id, title, image, total_time, prep_time, cook_time, tags, favorite, planned_at FROM recipes"
             args: tuple = ()
             if q.strip():
                 sql += " WHERE title LIKE ? OR ingredients LIKE ? OR tags LIKE ?"
@@ -330,6 +345,27 @@ class Database:
                 raise NotFound("recipe")
             self.conn.execute("DELETE FROM recipes WHERE id = ?", (recipe_id,))
             return row["image"]
+
+    # ---- want to cook ---------------------------------------------------------
+    def set_planned(self, recipe_id: int, planned: bool, user: str | None) -> None:
+        with self._tx():
+            row = self._one("SELECT planned_at FROM recipes WHERE id = ?", (recipe_id,))
+            if not row:
+                raise NotFound("recipe")
+            if planned and row["planned_at"]:
+                return  # already on the list: keep its place and who put it there
+            self.conn.execute("UPDATE recipes SET planned_at = ?, planned_by = ? WHERE id = ?",
+                              (datetime.now(timezone.utc).isoformat(timespec="microseconds") if planned else None,
+                               user if planned else None, recipe_id))
+
+    def planned(self, full: bool = False) -> list[dict]:
+        """Recipes on the want-to-cook list, oldest first (the order they were picked)."""
+        with self.lock:
+            if full:
+                rows = self._all("SELECT * FROM recipes WHERE planned_at IS NOT NULL ORDER BY planned_at, id")
+                return [self._recipe_out(r) for r in rows]
+            rows = self._all("SELECT id, title FROM recipes WHERE planned_at IS NOT NULL ORDER BY planned_at, id")
+            return [dict(r) for r in rows]
 
     def find_recipe_by_url(self, url: str) -> int | None:
         with self.lock:
