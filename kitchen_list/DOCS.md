@@ -31,6 +31,20 @@ To use it: in Safari, Share → **Add to Kitchen List**, then in the app **Recip
 Paste recipe from Safari**. Share the shortcut with the household through its iCloud link
 (touch and hold it → Share → Copy iCloud Link); each person turns on Allow Running Scripts themselves.
 
+## Add recipes from text or a PDF
+
+Recipes → Add recipe → **From text or a PDF**:
+
+- **Video recipes** (TikTok, Instagram, YouTube): copy the caption or description, paste it in the box
+  and tap **Add from text**. A recipe that's only spoken in the video has nothing to copy.
+- **PDFs**: tap **Pick a PDF**. A recipe site's own **Print** button, saved as a PDF, gives the cleanest
+  result.
+- **Cookbook pages and recipe cards**: take a photo, touch and hold the words to copy them, then paste.
+
+It reads the recipe by finding headings like "Ingredients" and "Directions", so it's a best guess: the
+recipe opens afterwards so you can check it and fix anything with the pencil button. A scanned PDF (a
+picture of a page) has no text to read; copy its words from a photo instead.
+
 ## Apple Reminders and the Home Assistant Shopping list
 
 Kitchen List keeps one of its lists (the first one, unless you name another) the same as Home

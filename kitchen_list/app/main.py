@@ -20,7 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from . import hasync, importers, parsing
 from .db import Database, NotFound
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 IMAGE_DIR = DATA_DIR / "images"
 STATIC_DIR = Path(__file__).parent / "static"
@@ -422,6 +422,19 @@ async def import_page(body: PageIn):
     existing = db.find_recipe_by_url(recipe["source_url"] or url) or db.find_recipe_by_url(url)
     if existing:
         return JSONResponse({"id": existing, "existing": True}, 200)
+    rid = await run_in_threadpool(_store_imported, recipe)
+    await hub.changed()
+    return {"id": rid, "existing": False}
+
+
+class TextIn(BaseModel):
+    text: str = Field(max_length=importers.MAX_TEXT_CHARS * 2)
+
+
+@app.post("/api/recipes/import-text", status_code=201)
+async def import_text(body: TextIn):
+    """Pasted words: a video's caption, an email, a note, Live Text copied from a photo or PDF."""
+    recipe = await run_in_threadpool(importers.from_text, body.text)
     rid = await run_in_threadpool(_store_imported, recipe)
     await hub.changed()
     return {"id": rid, "existing": False}

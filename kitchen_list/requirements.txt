@@ -1,5 +1,6 @@
 fastapi==0.168.3
 pydantic==2.14.4
+pypdf==7.4.2
 python-multipart==0.0.37
 recipe-scrapers==15.14.0
 requests==2.34.2

@@ -228,6 +228,11 @@ a { color: inherit; }
   width: 100%; padding: 12px 14px; border: 2px solid var(--line); border-radius: 12px; background: var(--surface);
 }
 .field textarea { min-height: 120px; resize: vertical; line-height: 1.5; }
+.text-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
+.text-actions .btn { margin-top: 0; }
+.file-btn { position: relative; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.file-btn input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+.file-btn:focus-within { outline: 3px solid var(--sign); outline-offset: 2px; }
 .field input:focus, .field textarea:focus, .field select:focus { border-color: var(--sign); outline: none; }
 .field-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 .field-row .field { margin: 8px 0; }

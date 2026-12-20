@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+- Add recipe › From text or a PDF: paste a video's caption, an email or a note, or pick a PDF, and it
+  finds the title, ingredients and steps. Reads headings like Ingredients / Directions, sections such as
+  "For the sauce", serving and time lines, and joins lines a PDF wrapped. Works without headings too.
+- Recipe files can be plain text (.txt) as well.
+
 ## 0.6.0
 - Recipe page: Start cooking and Want to cook sit at the top, above the photo, side by side.
 - Recipes page: a round + button on each recipe's photo adds it to Want to cook without opening it

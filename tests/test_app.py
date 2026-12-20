@@ -202,7 +202,9 @@ def test_paprika_archive():
 
 def test_unknown_file_type():
     with pytest.raises(importers.ImportError_, match="Mela"):
-        importers.from_file("notes.txt", b"hello")
+        importers.from_file("notes.docx", b"hello")
+    with pytest.raises(importers.ImportError_, match="ingredients"):
+        importers.from_file("notes.txt", b"hello")   # text files are read as a recipe now
 
 
 # ---- API -----------------------------------------------------------------------
@@ -599,3 +601,109 @@ def test_same_item_from_two_meals_is_counted_and_both_meals_shown(tmp_path):
     assert ha.find("2 Chicken")["description"] == "For Chicken Tacos and Chicken Alfredo"
     db.add_item(lid, "1 lb chicken", "Sam", recipe_id=soup)    # amounts that can't be added up
     assert hasync.item_description(db.items(lid)[0]) == "For Chicken Tacos, Chicken Alfredo and Soup"
+
+
+# ---- recipes from pasted text and PDFs ------------------------------------------
+
+CAPTION = """Crispy Garlic Parmesan Potatoes 🥔🧄 These are SO good and so easy!
+
+🛒 Ingredients:
+• 2 lbs baby potatoes, halved
+• 3 tbsp olive oil
+• 4 cloves garlic, minced
+• ½ cup grated parmesan
+• salt and pepper
+
+👩‍🍳 Directions:
+1. Preheat oven to 425°F.
+2. Toss potatoes with oil, salt and pepper.
+3. Roast 25 minutes, sprinkle with parmesan, and roast 10 more.
+
+Follow @someone for more! #potatoes #sidedish"""
+
+
+def test_text_import_video_caption():
+    from app import importers
+    r = importers.from_text(CAPTION)
+    assert r["title"] == "Crispy Garlic Parmesan Potatoes"
+    assert r["description"] == "These are SO good and so easy!"
+    assert r["ingredients"] == ["2 lbs baby potatoes, halved", "3 tbsp olive oil", "4 cloves garlic, minced",
+                                "½ cup grated parmesan", "salt and pepper"]
+    assert r["instructions"][0] == "Preheat oven to 425°F." and len(r["instructions"]) == 3
+    assert "#potatoes" not in r["instructions"][-1]
+
+
+def test_text_import_without_headings():
+    from app import importers
+    r = importers.from_text("Easy Taco Soup\n1 lb ground beef\n1 onion, diced\n2 cans black beans\n"
+                            "Brown the beef with the onion in a big pot.\n"
+                            "Add everything else with 4 cups of water and simmer for 20 minutes.")
+    assert r["title"] == "Easy Taco Soup"
+    assert r["ingredients"] == ["1 lb ground beef", "1 onion, diced", "2 cans black beans"]
+    assert len(r["instructions"]) == 2
+
+
+def test_text_import_sections_facts_and_notes():
+    from app import importers
+    r = importers.from_text("""Grandma's Chili
+Serves 6 | Prep time: 15 minutes | Cook time: 1 hour
+Ingredients for the chili:
+2 lbs ground beef
+1 can kidney beans
+Topping:
+1 cup shredded cheddar
+Method
+Step 1: Brown the beef.
+Step 2: Add the beans and
+simmer for an hour.
+Notes
+Freezes well.""")
+    assert (r["servings"], r["prep_time"], r["cook_time"]) == ("6", 15, 60)
+    assert r["ingredients"] == ["# For the chili", "2 lbs ground beef", "1 can kidney beans", "# Topping",
+                                "1 cup shredded cheddar"]
+    assert r["instructions"] == ["Brown the beef.", "Add the beans and simmer for an hour."]
+    assert r["notes"] == "Freezes well."
+
+
+def test_text_import_refuses_text_with_no_recipe():
+    from app import importers
+    with pytest.raises(importers.ImportError_):
+        importers.from_text("Hi! Can you send me that recipe from Sunday?")
+
+
+def test_pdf_import(tmp_path):
+    """A two-column recipe card printed to PDF: wrapped lines are joined, the site name isn't the title."""
+    from app import importers
+    from pypdf import PdfWriter
+    from pypdf.generic import ContentStream, DecodedStreamObject, DictionaryObject, NameObject
+    lines = ["Family Recipes", "Grandma Ruth Beef Stew", "Serves 6", "Ingredients", "2 lbs beef chuck, cut into cubes",
+             "4 carrots, peeled and sliced into thick", "rounds, plus extra for the top", "2 bay leaves",
+             "Directions", "1. Brown the beef in batches, about 5", "minutes per batch.",
+             "2. Add the carrots and simmer for 2 hours."]
+    w = PdfWriter()
+    page = w.add_blank_page(612, 792)
+    font = DictionaryObject({NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+                             NameObject("/BaseFont"): NameObject("/Helvetica")})
+    page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+    body = "BT /F1 11 Tf 14 TL 72 740 Td " + " ".join(f"({ln.replace('(', '').replace(')', '')}) Tj T*" for ln in lines) + " ET"
+    stream = DecodedStreamObject()
+    stream.set_data(body.encode("latin-1"))
+    page[NameObject("/Contents")] = w._add_object(stream)
+    buf = io.BytesIO()
+    w.write(buf)
+    r = importers.from_pdf(buf.getvalue(), "stew.pdf")
+    assert r["title"] == "Grandma Ruth Beef Stew" and r["servings"] == "6"
+    assert r["ingredients"][1] == "4 carrots, peeled and sliced into thick rounds, plus extra for the top"
+    assert r["instructions"] == ["Brown the beef in batches, about 5 minutes per batch.",
+                                 "Add the carrots and simmer for 2 hours."]
+    with pytest.raises(importers.ImportError_, match="scanned"):
+        blank = PdfWriter(); blank.add_blank_page(612, 792); b = io.BytesIO(); blank.write(b)
+        importers.from_pdf(b.getvalue(), "scan.pdf")
+
+
+def test_import_text_endpoint(client):
+    out = client.post("api/recipes/import-text", json={"text": CAPTION}).json()
+    rec = client.get(f"api/recipes/{out['id']}").json()
+    assert rec["title"] == "Crispy Garlic Parmesan Potatoes" and len(rec["ingredients"]) == 5
+    bad = client.post("api/recipes/import-text", json={"text": "hello there"})
+    assert bad.status_code >= 400 and "ingredients" in bad.json()["detail"]

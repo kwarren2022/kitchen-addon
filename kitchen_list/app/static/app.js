@@ -591,6 +591,16 @@ function openAddRecipe() {
         </div>
       </label>
     </form>
+    <div class="field"><span>From text or a PDF</span>
+      <textarea id="text-box" rows="4" aria-label="Recipe text"
+        placeholder="Paste a recipe: a video's caption, an email, a note…"></textarea>
+      <div class="text-actions">
+        <button class="btn btn-primary" id="text-go" type="button">Add from text</button>
+        <label class="btn file-btn">Pick a PDF<input type="file" id="pdf" accept=".pdf,application/pdf,.txt,text/plain"></label>
+      </div>
+      <small>For a cookbook page or recipe card, take a photo, touch and hold the words to copy them,
+        then paste them here.</small>
+    </div>
     <label class="field"><span>From another app</span>
       <input type="file" id="file" accept=".melarecipes,.melarecipe,.paprikarecipes,.paprikarecipe,.json,.zip">
       <small>Export your recipes from Mela or Paprika, save the file to your phone, then pick it here.</small>
@@ -642,6 +652,32 @@ function openAddRecipe() {
         if (out.existing) toast("You already have this recipe");
         location.hash = `#/recipe/${out.id}`;
       }
+    });
+    // Pasted words or a PDF: the recipe opens so it can be checked, since reading plain text is a best guess.
+    const opened = (out) => {
+      closeSheet();
+      toast("Recipe added. Check it over, and tap ✎ to fix anything.");
+      location.hash = `#/recipe/${out.id}`;
+    };
+    sheet.querySelector("#text-go").addEventListener("click", async (e) => {
+      const text = sheet.querySelector("#text-box").value;
+      if (!text.trim()) { sheet.querySelector("#text-box").focus(); return toast("Paste the recipe's words first", true); }
+      e.target.disabled = true;
+      e.target.textContent = "Reading…";
+      const out = await attempt(() => api("POST", "api/recipes/import-text", { text }));
+      e.target.disabled = false;
+      e.target.textContent = "Add from text";
+      if (out) opened(out);
+    });
+    sheet.querySelector("#pdf").addEventListener("change", async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const fd = new FormData();
+      fd.append("file", file);
+      toast("Reading the PDF…");
+      const out = await attempt(() => api("POST", "api/recipes/import-file", fd));
+      e.target.value = "";
+      if (out && out.ids.length) opened({ id: out.ids[0] });
     });
     sheet.querySelector("#file").addEventListener("change", async (e) => {
       const file = e.target.files[0];

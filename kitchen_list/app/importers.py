@@ -20,6 +20,8 @@ from urllib.parse import urlparse
 
 import requests
 
+from . import textimport
+
 log = logging.getLogger(__name__)
 
 MAX_ENTRY_BYTES = 25 * 1024 * 1024      # one recipe inside an archive, photos included
@@ -339,6 +341,49 @@ def _json(data: bytes, name: str):
         raise ImportError_(f"{name} isn't a recipe file this app can read.") from exc
 
 
+# ---- plain text and PDFs ---------------------------------------------------------
+
+MAX_TEXT_CHARS = 60_000
+MAX_PDF_PAGES = 30
+
+
+def from_text(text: str, title_hint: str = "", from_pdf: bool = False) -> dict:
+    """A recipe from pasted words: a video's caption, an email, a note, Live Text from a photo."""
+    text = (text or "")[:MAX_TEXT_CHARS]
+    if not text.strip():
+        raise ImportError_("Paste the recipe's words first.")
+    r = textimport.parse(text, title_hint, prefer_last=from_pdf)
+    if not r["ingredients"] and not r["instructions"]:
+        raise ImportError_("Couldn't find ingredients or steps in that text. Make sure it includes the "
+                           "ingredient list, or write the recipe in.")
+    r["title"] = r["title"] or "New recipe"
+    return r
+
+
+def pdf_text(data: bytes, filename: str = "the PDF") -> str:
+    from pypdf import PdfReader  # only loaded when someone imports a PDF
+    from pypdf.errors import PdfReadError
+
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        if reader.is_encrypted:
+            reader.decrypt("")  # many "protected" recipe PDFs only block printing, with no password
+        pages = [p.extract_text() or "" for p in reader.pages[:MAX_PDF_PAGES]]
+    except (PdfReadError, ValueError, KeyError, NotImplementedError) as exc:
+        raise ImportError_(f"Couldn't open {filename}. It may be damaged or password protected.") from exc
+    text = "\n".join(pages)
+    if len(re.sub(r"\s", "", text)) < 40:
+        raise ImportError_(f"{filename} is a scanned picture, with no text to read. On iPhone, open it, "
+                           "touch and hold the words to select and copy them (Live Text), then paste them "
+                           "under From text or a PDF.")
+    return text
+
+
+def from_pdf(data: bytes, filename: str) -> dict:
+    stem = re.sub(r"\.pdf$", "", filename or "", flags=re.I).replace("_", " ").strip()
+    return from_text(pdf_text(data, filename or "the PDF"), title_hint=stem, from_pdf=True)
+
+
 def from_file(filename: str, data: bytes) -> tuple[list[dict], list[str]]:
     """Returns (recipes, problems). Problems are per-recipe messages; the rest still import."""
     name = filename.lower()
@@ -355,7 +400,11 @@ def from_file(filename: str, data: bytes) -> tuple[list[dict], list[str]]:
         except Exception as exc:  # one bad recipe shouldn't sink a 300-recipe import
             problems.append(f"{label}: {exc}")
 
-    if name.endswith(".melarecipe"):
+    if name.endswith(".pdf") or data[:5] == b"%PDF-":
+        recipes.append(from_pdf(data, filename))   # its problems are the whole import's, so let them raise
+    elif name.endswith((".txt", ".text")):
+        recipes.append(from_text(data.decode("utf-8", "replace"), re.sub(r"\.te?xt$", "", filename, flags=re.I)))
+    elif name.endswith(".melarecipe"):
         add(mela_recipe, _json(data, filename), filename)
     elif name.endswith(".paprikarecipe"):
         add(paprika_recipe, _json(_gunzip(data, filename), filename), filename)
@@ -386,7 +435,8 @@ def from_file(filename: str, data: bytes) -> tuple[list[dict], list[str]]:
         else:
             raise ImportError_("That JSON file isn't a Kitchen List backup.")
     else:
-        raise ImportError_("Import a Mela (.melarecipes), Paprika (.paprikarecipes) or Kitchen List backup (.json) file.")
+        raise ImportError_("Import a PDF, a text file, a Mela (.melarecipes) or Paprika (.paprikarecipes) export, "
+                           "or a Kitchen List backup (.json).")
     return recipes, problems
 
 
