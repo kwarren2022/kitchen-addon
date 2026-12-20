@@ -511,11 +511,16 @@ function paintRecipes() {
     return;
   }
   const card = (r) => `
-    <a class="card" href="#/recipe/${r.id}">
-      <div class="card-img">${r.image ? `<img src="images/${esc(r.image)}" alt="" loading="lazy">` : esc(r.title.trim()[0] || "?").toUpperCase()}</div>
-      <h3>${r.favorite ? "★ " : ""}${esc(r.title)}</h3>
-      ${recipeTime(r) ? `<p>${fmtMinutes(recipeTime(r))}</p>` : ""}
-    </a>`;
+    <div class="card-wrap">
+      <a class="card" href="#/recipe/${r.id}">
+        <div class="card-img">${r.image ? `<img src="images/${esc(r.image)}" alt="" loading="lazy">` : esc(r.title.trim()[0] || "?").toUpperCase()}</div>
+        <h3>${r.favorite ? "★ " : ""}${esc(r.title)}</h3>
+        ${recipeTime(r) ? `<p>${fmtMinutes(recipeTime(r))}</p>` : ""}
+      </a>
+      <button class="card-plan${r.planned_at ? " on" : ""}" data-plan="${r.id}" aria-pressed="${!!r.planned_at}"
+        aria-label="${r.planned_at ? `Take ${esc(r.title)} off Want to cook` : `Want to cook ${esc(r.title)}`}">
+        ${r.planned_at ? ICON.check : ICON.plus}</button>
+    </div>`;
   // While searching, show every match in one grid. Otherwise the want-to-cook recipes sit on top.
   const planned = S.recipeQuery ? [] : S.recipes.filter((r) => r.planned_at)
     .sort((a, b) => a.planned_at.localeCompare(b.planned_at));
@@ -699,18 +704,19 @@ async function renderRecipe(id) {
       <button class="icon-btn" id="fav" aria-label="${r.favorite ? "Remove from favorites" : "Add to favorites"}" aria-pressed="${r.favorite}" style="font-size:24px">${r.favorite ? "★" : "☆"}</button>
       <a class="icon-btn" href="#/recipe/${r.id}/edit" aria-label="Edit recipe">${ICON.edit}</a>
     </div>
+    <!-- The two things you came to do sit above the photo, so a tall photo never pushes them off screen. -->
+    <div class="recipe-actions recipe-actions-top">
+      <a class="btn-sticker cook-go" href="#/recipe/${r.id}/cook">${ICON.pot} Start cooking</a>
+      <button class="btn plan-btn${r.planned_at ? " btn-primary" : ""}" id="plan" aria-pressed="${!!r.planned_at}">
+        ${r.planned_at ? `${ICON.check} Want to cook` : `${ICON.plus} Want to cook`}</button>
+    </div>
+    ${r.planned_at && r.planned_by && r.planned_by !== S.me ? `<small class="plan-by">Picked by ${esc(r.planned_by)}</small>` : ""}
     ${r.image ? `<div class="recipe-hero"><img src="images/${esc(r.image)}" alt=""></div>` : ""}
     <h1 class="recipe-title">${esc(r.title)}</h1>
     ${facts.length ? `<ul class="facts">${facts.join("")}</ul>` : ""}
     ${r.description ? `<p class="recipe-desc">${esc(r.description)}</p>` : ""}
     ${r.source_url ? `<p class="source">From <a href="${esc(r.source_url)}" target="_blank" rel="noopener">${esc(new URL(r.source_url, location.href).hostname.replace(/^www\./, ""))}</a></p>` : ""}
     ${r.tags.length ? `<div class="tags">${r.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
-    <div class="recipe-actions">
-      <a class="btn-sticker cook-go" href="#/recipe/${r.id}/cook">${ICON.pot} Start cooking</a>
-      <button class="btn plan-btn${r.planned_at ? " btn-primary" : ""}" id="plan" aria-pressed="${!!r.planned_at}">
-        ${r.planned_at ? `${ICON.check} Want to cook` : `${ICON.plus} Want to cook`}</button>
-    </div>
-    ${r.planned_at && r.planned_by && r.planned_by !== S.me ? `<small class="plan-by">Picked by ${esc(r.planned_by)}</small>` : ""}
 
     <h2 class="section-h">Ingredients
       ${selected.size ? `<button class="link-btn" id="sel-toggle">Select none</button>` : ""}</h2>
@@ -1088,3 +1094,22 @@ if (!location.hash.replace(/^#\/?/, "")) {
 render();
 refresh();
 sync.connect();
+
+// Quick Want to cook from the recipe grid, without opening the recipe. One listener on the page;
+// the grid is repainted often, so buttons don't get their own.
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-plan]");
+  if (!b) return;
+  e.preventDefault();
+  const id = Number(b.dataset.plan);
+  const r = S.recipes?.find((x) => x.id === id);
+  const on = !(r && r.planned_at);
+  b.disabled = true;
+  const ok = await attempt(() => api("PUT", `api/recipes/${id}/planned`, { planned: on }));
+  b.disabled = false;
+  if (!ok) return;
+  if (r) r.planned_at = on ? new Date().toISOString() : null;
+  toast(on ? `${r ? r.title : "Recipe"} added to Want to cook` : `${r ? r.title : "Recipe"} taken off Want to cook`);
+  paintRecipes();
+  refresh();
+});

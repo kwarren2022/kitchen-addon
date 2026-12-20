@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0
+- Recipe page: Start cooking and Want to cook sit at the top, above the photo, side by side.
+- Recipes page: a round + button on each recipe's photo adds it to Want to cook without opening it
+  (a tick takes it off again).
+
 ## 0.5.0
 - Items added from a recipe carry the meal as a note ("For Chicken Tacos"), which Apple Reminders shows
   under the item. Needs a Local To-do list as the synced list: Home Assistant's built-in Shopping list

@@ -260,6 +260,23 @@ a { color: inherit; }
 
 .recipe-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
 .recipe-actions .plan-btn { margin-top: 0; }
+.recipe-actions-top { margin: 4px 0 14px; flex-wrap: nowrap; }
+.recipe-actions-top > * { flex: 1 1 0; min-width: 0; padding: 0 10px; white-space: nowrap; }
+.recipe-actions-top .plan-btn { justify-content: center; }
+.recipe-actions-top + .plan-by { margin: -8px 0 12px; }
+
+/* Want to cook straight from the recipe grid: a round button on the photo's corner. */
+.card-wrap { position: relative; }
+.card-plan {
+  position: absolute; top: 8px; right: 8px; width: 44px; height: 44px; border-radius: 50%;
+  display: grid; place-items: center; padding: 0;
+  border: 2px solid var(--line); background: var(--surface); color: var(--sign);
+  box-shadow: 0 2px 8px rgba(5, 20, 14, .25);
+}
+.card-plan svg { width: 22px; height: 22px; stroke: currentColor; fill: none; stroke-width: 2.8; stroke-linecap: round; stroke-linejoin: round; }
+.card-plan.on { background: var(--sign); border-color: var(--sign); color: var(--sign-ink); }
+.card-plan:disabled { opacity: .6; }
+@media (prefers-color-scheme: dark) { .card-plan:not(.on) { color: #7fd1a6; } }
 .cook-go {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none;
 }
