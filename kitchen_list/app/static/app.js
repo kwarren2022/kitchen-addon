@@ -155,6 +155,7 @@ async function refresh() {
       S.rev = st.rev;
       S.me = st.me;
       S.version = st.version;
+      S.sync = st.sync;
       S.lists = st.lists;
       S.listId = st.list_id;
       S.items = st.items;
@@ -396,6 +397,18 @@ function openItemSheet(item) {
   });
 }
 
+// One line saying whether the Home Assistant Shopping list (and so Reminders) is in step.
+function syncNote() {
+  const s = S.sync;
+  if (!s) return "";
+  const name = s.entity_id === "todo.shopping_list" ? "the Home Assistant Shopping list" : esc(s.entity_id);
+  const when = s.last_ok ? new Date(s.last_ok * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
+  const state = s.ok === false ? `<b>Not syncing right now:</b> ${esc(s.error)}. It keeps trying.`
+    : s.ok ? `In step${when ? ` as of ${when}` : ""}.` : "Starting…";
+  return `<p class="hint" style="margin-top:12px"><b>${esc(s.list)}</b> syncs with ${name}
+    (and Apple Reminders, if your iPhone links them). ${state}</p>`;
+}
+
 function openListMenu() {
   const rows = S.lists.map((l) => `
     <li class="${l.id === S.listId ? "current" : ""}" data-id="${l.id}">
@@ -411,6 +424,7 @@ function openListMenu() {
       <input id="new-list-name" name="name" placeholder="New list, like Costco" maxlength="60" required>
       <button class="btn-sticker">Create</button>
     </form>
+    ${syncNote()}
     <hr class="divider">
     <p class="hint">Back up your recipes to a file you can import here again later.</p>
     <a class="btn" href="api/export" download style="display:inline-flex;align-items:center;text-decoration:none">Download recipe backup</a>

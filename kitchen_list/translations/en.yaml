@@ -1,0 +1,10 @@
+configuration:
+  shopping_list_sync:
+    name: Sync with this Home Assistant to-do list
+    description: >-
+      Keeps a Kitchen List list and this to-do list the same, both ways. Use todo.shopping_list
+      (the built-in Shopping list); the iPhone Home Assistant app can link that to Apple Reminders.
+      Leave empty to turn the sync off.
+  sync_list:
+    name: Kitchen List list to sync
+    description: The name of the list in Kitchen List, such as Groceries. Leave empty for the first list.

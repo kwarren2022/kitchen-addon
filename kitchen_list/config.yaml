@@ -1,5 +1,5 @@
 name: Kitchen List
-version: "0.3.0"
+version: "0.4.0"
 slug: kitchen_list
 description: Shared grocery list and recipe box for the household
 url: https://github.com/kwarren2022/kitchen-addon
@@ -16,3 +16,11 @@ panel_icon: mdi:cart-outline
 panel_title: Groceries
 panel_admin: false
 backup: hot
+# Lets the app call Home Assistant's to-do services for the Shopping list sync.
+homeassistant_api: true
+options:
+  shopping_list_sync: todo.shopping_list
+  sync_list: ""
+schema:
+  shopping_list_sync: str?
+  sync_list: str?

@@ -1,12 +1,14 @@
 """Kitchen List: a shared grocery list and recipe box, served through Home Assistant ingress."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
 import os
 import secrets
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
@@ -15,10 +17,10 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import importers, parsing
+from . import hasync, importers, parsing
 from .db import Database, NotFound
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 IMAGE_DIR = DATA_DIR / "images"
 STATIC_DIR = Path(__file__).parent / "static"
@@ -31,7 +33,44 @@ log = logging.getLogger("kitchen")
 
 db = Database(DATA_DIR / "kitchen.db")
 IMAGE_DIR.mkdir(parents=True, exist_ok=True)
-app = FastAPI(title="Kitchen List", docs_url=None, redoc_url=None, openapi_url=None)
+
+# Two-way sync with a Home Assistant to-do list (and through the iPhone app, Apple Reminders).
+# Set on the app's Configuration tab; off when not running inside Home Assistant.
+SYNC_INTERVAL = 10  # seconds between checks of the to-do list; Kitchen List changes go out within ~1 s
+todo_sync: hasync.TodoSync | None = None
+_sync_poke: asyncio.Event | None = None
+
+
+async def _sync_loop(sync: hasync.TodoSync) -> None:
+    while True:
+        try:
+            if await run_in_threadpool(sync.run_once):
+                await hub.changed(from_sync=True)
+        except Exception:  # a bug in one pass must not stop syncing for good
+            log.exception("Shopping list sync pass failed")
+        try:
+            await asyncio.wait_for(_sync_poke.wait(), SYNC_INTERVAL)
+            await asyncio.sleep(1)  # let a burst of taps (ticking several items) go out together
+        except asyncio.TimeoutError:
+            pass
+        _sync_poke.clear()
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    global todo_sync, _sync_poke
+    todo_sync = hasync.from_environment(db)
+    task = None
+    if todo_sync:
+        _sync_poke = asyncio.Event()
+        log.info("Syncing list %r with %s", todo_sync.list_name or "(first list)", todo_sync.entity_id)
+        task = asyncio.create_task(_sync_loop(todo_sync))
+    yield
+    if task:
+        task.cancel()
+
+
+app = FastAPI(title="Kitchen List", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
@@ -45,8 +84,10 @@ class Hub:
         self.rev = int(time.time() * 1000)
         self.sockets: set[WebSocket] = set()
 
-    async def changed(self):
+    async def changed(self, from_sync: bool = False):
         self.rev += 1
+        if _sync_poke is not None and not from_sync:
+            _sync_poke.set()  # send this change to the to-do list now, not at the next timed check
         dead = []
         for ws in list(self.sockets):
             try:
@@ -133,6 +174,7 @@ async def state(request: Request, list_id: str = ""):
         "items": db.items(chosen),
         "categories": parsing.CATEGORIES,
         "planned": db.planned(),
+        "sync": todo_sync.status.public() if todo_sync else None,
     }
 
 

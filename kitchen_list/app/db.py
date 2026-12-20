@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import parsing
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # Run in order on databases older than SCHEMA_VERSION. Each step only adds; nothing is rewritten.
 MIGRATIONS = {
@@ -17,6 +17,17 @@ MIGRATIONS = {
     2: ["ALTER TABLE recipes ADD COLUMN planned_at TEXT",
         "ALTER TABLE recipes ADD COLUMN planned_by TEXT",
         "CREATE INDEX IF NOT EXISTS idx_recipes_planned ON recipes(planned_at) WHERE planned_at IS NOT NULL"],
+    # 0.4.0: links between list items and items on a Home Assistant to-do list (see hasync.py).
+    # No foreign key on item_id: a link must outlive its item so the sync can see it was deleted.
+    3: ["""CREATE TABLE todo_links (
+             item_id     INTEGER NOT NULL UNIQUE,
+             entity_id   TEXT    NOT NULL,
+             uid         TEXT    NOT NULL,
+             ha_summary  TEXT    NOT NULL,
+             ha_done     INTEGER NOT NULL CHECK (ha_done IN (0, 1)),
+             kl_summary  TEXT    NOT NULL,
+             kl_done     INTEGER NOT NULL CHECK (kl_done IN (0, 1)),
+             UNIQUE (entity_id, uid))"""],
 }
 
 SCHEMA = """
@@ -174,6 +185,13 @@ class Database:
             )
             return [dict(r, checked=bool(r["checked"])) for r in rows]
 
+    def item(self, item_id: int) -> dict:
+        with self.lock:
+            row = self._one("SELECT id, list_id, name, qty, note, checked FROM items WHERE id = ?", (item_id,))
+            if not row:
+                raise NotFound("item")
+            return dict(row, checked=bool(row["checked"]))
+
     def _category_for(self, key: str, name: str) -> str:
         row = self._one("SELECT category FROM item_memory WHERE name_key = ?", (key,))
         return row["category"] if row else parsing.guess_category(name)
@@ -255,6 +273,24 @@ class Database:
         with self._tx():
             self._require_list(list_id)
             return self.conn.execute("DELETE FROM items WHERE list_id = ? AND checked = 1", (list_id,)).rowcount
+
+    # ---- links to a Home Assistant to-do list (hasync.py) -------------------------
+    def todo_links(self, entity_id: str) -> list[dict]:
+        with self.lock:
+            return [dict(r) for r in self._all("SELECT * FROM todo_links WHERE entity_id = ?", (entity_id,))]
+
+    def save_todo_link(self, link: dict) -> None:
+        with self._tx():
+            self.conn.execute("DELETE FROM todo_links WHERE item_id = ? OR (entity_id = ? AND uid = ?)",
+                              (link["item_id"], link["entity_id"], link["uid"]))
+            self.conn.execute(
+                """INSERT INTO todo_links(item_id, entity_id, uid, ha_summary, ha_done, kl_summary, kl_done)
+                   VALUES (:item_id, :entity_id, :uid, :ha_summary, :ha_done, :kl_summary, :kl_done)""",
+                {**link, "ha_done": int(link["ha_done"]), "kl_done": int(link["kl_done"])})
+
+    def drop_todo_link(self, item_id: int) -> None:
+        with self._tx():
+            self.conn.execute("DELETE FROM todo_links WHERE item_id = ?", (item_id,))
 
     def suggestions(self, limit: int = 400) -> list[str]:
         with self.lock:

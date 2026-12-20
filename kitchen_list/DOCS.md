@@ -24,12 +24,30 @@ button, is in the app: **Recipes → Add recipe → Set up the Shortcut**. In sh
 1. Shortcuts app → **+** → name it **Add to Kitchen List**. In its details, turn on **Show in Share Sheet**
    and receive only **Safari web pages**.
 2. Actions: **Run JavaScript on Web Page** (paste the script from the app), **Copy to Clipboard**,
-   **Open URLs** with `homeassistant://navigate/hassio/ingress/d612428c_kitchen_list`.
+   **Open URLs** with `homeassistant://navigate/d612428c_kitchen_list`.
 3. iPhone Settings → Apps → Shortcuts → Advanced → turn on **Allow Running Scripts**.
 
 To use it: in Safari, Share → **Add to Kitchen List**, then in the app **Recipes → Add recipe →
 Paste recipe from Safari**. Share the shortcut with the household through its iCloud link
 (touch and hold it → Share → Copy iCloud Link); each person turns on Allow Running Scripts themselves.
+
+## Apple Reminders and the Home Assistant Shopping list
+
+Kitchen List keeps one of its lists (the first one, unless you name another) the same as Home
+Assistant's built-in **Shopping list**, both ways: adding, ticking off, changing and deleting items.
+Ticked-off items already on the Shopping list are left alone. If something changed in both places at
+once, the Kitchen List version wins. Changes from Kitchen List go out within a second or two; changes
+on the Shopping list come in within about 10 seconds.
+
+To get **Apple Reminders** in on it too, the iPhone Home Assistant app links a Reminders list to the
+Shopping list: Home Assistant app → Settings → Companion app → **Reminders Sync** → Add.
+
+Settings are on this app's **Configuration** tab:
+- **Sync with this Home Assistant to-do list**: `todo.shopping_list`. Clear it to turn the sync off.
+- **Kitchen List list to sync**: a list name such as `Groceries`. Empty means the first list.
+
+Open the list menu (tap the list name) to see whether the sync is in step. While Home Assistant
+restarts it can't sync; it catches up by itself afterwards.
 
 ## Who checked what
 

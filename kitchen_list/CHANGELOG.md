@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+- Two-way sync with Home Assistant's Shopping list (todo.shopping_list). With the iPhone Home Assistant
+  app's Reminders Sync linking that list to Apple Reminders, an item added in Reminders or by Siri shows
+  up in Groceries, and ticking it off in either place ticks it off in the other. Set it on the app's
+  Configuration tab; the list menu shows whether it's in step.
+
 ## 0.3.0
 - New Cook tab: the recipes you want to cook, each with a Cook button, plus Shop for these.
 - Cook mode (Start cooking on any recipe): big ingredients and steps, tap to tick them off, the next step

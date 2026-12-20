@@ -385,3 +385,156 @@ def test_index_and_health(client):
     assert "static/app.js?v=" in page.text and "__VERSION__" not in page.text
     assert client.get("/healthz").json()["ok"] is True
     assert client.get("/images/..%2Fkitchen.db").status_code == 404
+
+
+# ---- Shopping list sync (hasync) -------------------------------------------------------
+
+class FakeHA:
+    """Behaves like Home Assistant's built-in Shopping list through the todo services."""
+
+    def __init__(self, items=()):
+        self.items = [dict(i) for i in items]
+        self.next_uid = 100
+        self.up = True
+
+    def _check(self):
+        if not self.up:
+            from app import hasync
+            raise hasync.HAError("can't reach Home Assistant (ConnectionError)")
+
+    def get_items(self, entity_id):
+        self._check()
+        return [dict(i) for i in self.items]
+
+    def add(self, entity_id, summary):
+        self._check()
+        self.next_uid += 1
+        self.items.append({"uid": str(self.next_uid), "summary": summary, "status": "needs_action"})
+
+    def update(self, entity_id, uid, summary=None, done=None):
+        self._check()
+        item = next(i for i in self.items if i["uid"] == uid)
+        if summary is not None:
+            item["summary"] = summary
+        if done is not None:
+            item["status"] = "completed" if done else "needs_action"
+
+    def remove(self, entity_id, uids):
+        self._check()
+        self.items = [i for i in self.items if i["uid"] not in uids]
+
+    def find(self, summary):
+        return next((i for i in self.items if i["summary"] == summary), None)
+
+
+@pytest.fixture()
+def synced(tmp_path):
+    from app import hasync
+    from app.db import Database
+    db = Database(tmp_path / "k.db")
+    ha = FakeHA([
+        {"uid": "1", "summary": "Testing", "status": "needs_action"},
+        {"uid": "2", "summary": "Oreos, chopped", "status": "completed"},  # old history
+    ])
+    sync = hasync.TodoSync(db, ha, "todo.shopping_list")
+    return db, ha, sync, db.lists()[0]["id"]
+
+
+def names(db, lid, checked=None):
+    return sorted(i["name"] for i in db.items(lid) if checked is None or i["checked"] == checked)
+
+
+def test_sync_first_pass_links_open_items_and_skips_history(synced):
+    db, ha, sync, lid = synced
+    db.add_item(lid, "2 lb chicken", "Sam")
+    db.add_item(lid, "testing", "Sam")          # same thing as the open to-do item: linked, not doubled
+    sync.run_once()
+    assert names(db, lid) == ["Chicken", "Testing"]
+    assert sorted(i["summary"] for i in ha.items) == ["2 lb Chicken", "Oreos, chopped", "Testing"]
+    assert sync.status.ok is True
+    sync.run_once()                              # nothing new: nothing moves
+    assert len(ha.items) == 3 and len(db.items(lid)) == 2
+
+
+def test_sync_both_directions(synced):
+    db, ha, sync, lid = synced
+    sync.run_once()
+    # Reminders/HA side: add, tick, rename
+    ha.add("todo.shopping_list", "Milk x2")
+    sync.run_once()
+    milk = next(i for i in db.items(lid) if i["name"] == "Milk")
+    assert milk["qty"] == "2" and milk["added_by"] == "Home Assistant"
+    ha.update("todo.shopping_list", ha.find("Testing")["uid"], done=True)
+    sync.run_once()
+    assert names(db, lid, checked=True) == ["Testing"]
+    ha.update("todo.shopping_list", ha.find("Milk x2")["uid"], summary="1 gallon Milk")
+    sync.run_once()
+    milk = next(i for i in db.items(lid) if i["name"] == "Milk")
+    assert milk["qty"] == "1 gallon"
+    # Kitchen List side: tick, edit, delete
+    db.update_item(milk["id"], {"checked": True}, "Sam")
+    sync.run_once()
+    assert ha.find("1 gallon Milk")["status"] == "completed"
+    db.update_item(milk["id"], {"checked": False, "qty": "2 gallons"}, "Sam")
+    sync.run_once()
+    assert ha.find("2 gallons Milk")["status"] == "needs_action"
+    db.delete_item(milk["id"])
+    sync.run_once()
+    assert ha.find("2 gallons Milk") is None
+    # deleted on the HA side
+    ha.remove("todo.shopping_list", [ha.find("Testing")["uid"]])
+    sync.run_once()
+    assert names(db, lid) == []
+    assert [i["summary"] for i in ha.items] == ["Oreos, chopped"]
+
+
+def test_sync_kitchen_list_wins_when_both_changed(synced):
+    db, ha, sync, lid = synced
+    sync.run_once()
+    item = db.items(lid)[0]
+    db.update_item(item["id"], {"qty": "3"}, "Sam")
+    ha.update("todo.shopping_list", "1", summary="Something else")
+    sync.run_once()
+    assert ha.find("3 Testing") is not None and db.items(lid)[0]["name"] == "Testing"
+
+
+def test_sync_duplicate_from_ha_merges(synced):
+    db, ha, sync, lid = synced
+    sync.run_once()
+    ha.add("todo.shopping_list", "testing")      # a second copy typed in Reminders
+    sync.run_once()
+    assert names(db, lid) == ["Testing"]
+    assert [i["summary"] for i in ha.items if i["status"] == "needs_action"] == ["Testing"]
+
+
+def test_sync_survives_home_assistant_restart(synced):
+    db, ha, sync, lid = synced
+    ha.up = False
+    assert sync.run_once() is False
+    assert sync.status.ok is False and "can't reach" in sync.status.error
+    db.add_item(lid, "eggs", "Sam")
+    ha.up = True
+    sync.run_once()
+    assert sync.status.ok is True and ha.find("Eggs") is not None
+
+
+def test_sync_uses_named_list(tmp_path):
+    from app import hasync
+    from app.db import Database
+    db = Database(tmp_path / "k.db")
+    costco = db.create_list("Costco")["id"]
+    ha = FakeHA([{"uid": "1", "summary": "Paper towels", "status": "needs_action"}])
+    hasync.TodoSync(db, ha, "todo.shopping_list", "costco").run_once()
+    assert names(db, costco) == ["Paper towels"]
+    assert names(db, db.lists()[0]["id"]) == []
+
+
+def test_sync_off_without_home_assistant(monkeypatch, tmp_path):
+    from app import hasync
+    from app.db import Database
+    monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
+    monkeypatch.setenv("SHOPPING_LIST_SYNC", "todo.shopping_list")
+    assert hasync.from_environment(Database(tmp_path / "k.db")) is None
+    monkeypatch.setenv("SUPERVISOR_TOKEN", "x")
+    monkeypatch.setenv("SHOPPING_LIST_SYNC", "shopping_list")   # not a to-do entity
+    assert hasync.from_environment(Database(tmp_path / "k2.db")) is None
