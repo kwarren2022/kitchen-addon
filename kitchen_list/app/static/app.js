@@ -577,7 +577,9 @@ async function renderRecipe(id) {
     </div>` : ""}
 
     ${r.instructions.length ? `<h2 class="section-h">Steps</h2>
-      <ol class="steps" id="steps">${r.instructions.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>` : ""}
+      <ol class="steps" id="steps">${r.instructions.map((s) => s.startsWith("#")
+        ? `<li class="step-group">${esc(s.replace(/^#+\s*/, ""))}</li>`
+        : `<li>${esc(s)}</li>`).join("")}</ol>` : ""}
     ${r.notes ? `<h2 class="section-h">Notes</h2><p class="notes">${esc(r.notes)}</p>` : ""}
     <label class="toggle"><input type="checkbox" id="wake"> Keep the screen on while cooking</label>`;
 
@@ -617,7 +619,7 @@ async function renderRecipe(id) {
     toast(`Added ${out.added + out.merged} to ${name}${out.merged ? ` (${out.merged} combined with items already there)` : ""}`);
     refresh();
   });
-  $("#steps")?.addEventListener("click", (e) => e.target.closest("li")?.classList.toggle("done"));
+  $("#steps")?.addEventListener("click", (e) => e.target.closest("li:not(.step-group)")?.classList.toggle("done"));
   $("#wake").addEventListener("change", (e) => setWake(e.target.checked));
   $("#fav").addEventListener("click", async () => {
     const ok = await attempt(() => api("PATCH", `api/recipes/${r.id}`, { favorite: !r.favorite }));
@@ -651,7 +653,7 @@ async function renderEditor(id) {
         <small>One per line. Start a line with # to make a heading, like # For the sauce.</small></label>
       <label class="field"><span>Steps</span>
         <textarea name="instructions" rows="8">${esc(r.instructions.join("\n"))}</textarea>
-        <small>One step per line.</small></label>
+        <small>One step per line. Start a line with # to make a heading, like # Make the dough.</small></label>
       <label class="field"><span>Notes</span><textarea name="notes" rows="3">${esc(r.notes)}</textarea></label>
       <label class="field"><span>Tags</span><input name="tags" value="${esc(r.tags.join(", "))}" placeholder="Dinner, Chicken, Quick"><small>Separate with commas.</small></label>
       <label class="field"><span>Link to the original</span><input name="source_url" type="url" value="${esc(r.source_url || "")}"></label>

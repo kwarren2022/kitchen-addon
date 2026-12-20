@@ -207,6 +207,11 @@ a { color: inherit; }
   width: 28px; height: 28px; border-radius: 50%; background: var(--sign); color: var(--sign-ink);
   display: grid; place-items: center; font-weight: 800; font-size: 14px;
 }
+.steps li.step-group {          /* section heading inside the steps; numbering carries on past it */
+  counter-increment: none; padding: 14px 4px 2px; border-bottom: 0; cursor: default;
+  font-weight: 800; color: var(--muted); font-size: 15px;
+}
+.steps li.step-group::before { content: none; }
 .steps li.done { color: var(--muted); }
 .steps li.done::before { background: var(--line); color: var(--muted); }
 .notes { white-space: pre-wrap; max-width: 70ch; }

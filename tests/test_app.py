@@ -102,6 +102,49 @@ def test_from_html_reads_schema_org():
     assert "Dinner" in r["tags"]
 
 
+def _page(instructions, ingredients=("1 cup flour",)):
+    recipe = {"@context": "https://schema.org", "@type": "Recipe", "name": "Test",
+              "recipeIngredient": list(ingredients), "recipeInstructions": instructions}
+    # Real sites usually wrap the Recipe in a @graph next to WebPage and Organization entries.
+    graph = {"@context": "https://schema.org", "@graph": [{"@type": "WebPage", "name": "x"}, recipe]}
+    return f'<html><head><script type="application/ld+json">{json.dumps(graph)}</script></head></html>'
+
+
+def test_wprm_sections_become_headings_and_labels_are_dropped():
+    # Shapes seen on live WP Recipe Maker sites (Dec 2026): section names, one-word step names, "Step 1".
+    html = _page([
+        {"@type": "HowToSection", "name": "Make the Dough:", "itemListElement": [
+            {"@type": "HowToStep", "name": "Step 1", "text": "Mix flour &amp; water."},
+            {"@type": "HowToStep", "name": "skillet", "text": "Heat oil in a skillet."}]},
+        {"@type": "HowToSection", "name": "Bake", "itemListElement": [
+            {"@type": "HowToStep", "name": "Preheat the oven to 425°F", "text": "Line a pan with foil."},
+            {"@type": "HowToStep", "name": "Bake until golden", "text": "Bake until golden, 20 minutes."},
+            {"@type": "HowToTip", "text": "Cool before <b>slicing</b>."}]},
+    ])
+    r = importers.from_html(html, "https://example.com/bread")
+    assert r["instructions"] == [
+        "# Make the Dough", "Mix flour & water.", "Heat oil in a skillet.",
+        "# Bake", "Preheat the oven to 425°F. Line a pan with foil.", "Bake until golden, 20 minutes.",
+        "Tip: Cool before slicing.",
+    ]
+
+
+def test_plain_string_instructions_and_lone_heading():
+    assert importers.from_html(_page("1. Stir.\n2. Serve."), "https://e.com/a")["instructions"] == ["Stir.", "Serve."]
+    one_section = [{"@type": "HowToSection", "name": "Instructions",
+                    "itemListElement": [{"@type": "HowToStep", "text": "Stir."}]}]
+    assert importers.from_html(_page(one_section), "https://e.com/b")["instructions"] == ["Stir."]
+
+
+def test_blocked_site_gets_a_useful_message(monkeypatch):
+    class Resp:
+        status_code, text, url = 403, "Forbidden", "https://www.blog.example/r"
+    monkeypatch.setattr(importers.requests, "get", lambda *a, **k: Resp())
+    with pytest.raises(importers.ImportError_, match="blog.example doesn't let apps read") as e:
+        importers.from_url("https://www.blog.example/r")
+    assert "print view" not in str(e.value)
+
+
 def test_from_html_without_recipe_gives_clear_error():
     with pytest.raises(importers.ImportError_, match="recipe"):
         importers.from_html("<html><body>Hello</body></html>", "https://example.com/x")
@@ -118,7 +161,7 @@ def test_check_url_pulls_link_out_of_shared_text():
 def mela(title="Pancakes"):
     return {
         "id": "x", "title": title, "text": "Fluffy", "yield": "4", "prepTime": "10 min", "cookTime": "15 min",
-        "ingredients": "# Batter\n1 cup flour\n1 egg\n\n1 cup milk", "instructions": "Mix.\nCook.",
+        "ingredients": "# Batter\n1 cup flour\n1 egg\n\n1 cup milk", "instructions": "#Batter\nMix.\nCook.",
         "categories": ["Breakfast"], "favorite": True, "link": "https://example.com/pancakes",
         "images": [base64.b64encode(PNG_1PX).decode()],
     }
@@ -140,6 +183,7 @@ def test_mela_archive():
     recipes, problems = importers.from_file("Recipes.melarecipes", buf.getvalue())
     assert [r["title"] for r in recipes] == ["Pancakes", "Waffles"]
     assert recipes[0]["ingredients"] == ["# Batter", "1 cup flour", "1 egg", "1 cup milk"]
+    assert recipes[0]["instructions"] == ["# Batter", "Mix.", "Cook."]
     assert recipes[0]["image_bytes"] == PNG_1PX
     assert recipes[0]["favorite"] is True
     assert len(problems) == 1

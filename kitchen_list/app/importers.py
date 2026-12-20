@@ -4,12 +4,13 @@ Every importer returns dicts shaped like:
     {"title", "description", "source_url", "servings", "prep_time", "cook_time", "total_time",
      "ingredients": [str], "instructions": [str], "notes", "tags": [str], "favorite",
      "image_bytes": bytes | None, "image_url": str | None}
-Lines in "ingredients" that start with "# " are section headings ("# For the sauce").
+Lines in "ingredients" and "instructions" that start with "# " are section headings ("# For the sauce").
 """
 from __future__ import annotations
 
 import base64
 import gzip
+import html as html_lib
 import io
 import json
 import logging
@@ -80,10 +81,112 @@ def from_url(url: str) -> dict:
         resp = requests.get(url, headers=BROWSER_HEADERS, timeout=FETCH_TIMEOUT)
     except requests.RequestException as exc:
         raise ImportError_(f"Couldn't reach {urlparse(url).netloc}. Check the link and your internet connection.") from exc
+    host = urlparse(url).netloc.removeprefix("www.")
+    if resp.status_code in (401, 403, 429):
+        # Many recipe blogs sit behind bot protection that turns away every app, print views included.
+        raise ImportError_(f"{host} doesn't let apps read its recipes. Write the recipe instead: "
+                           "copy the ingredients and steps from the page and paste them in.")
+    if resp.status_code == 404:
+        raise ImportError_(f"{host} says that page doesn't exist. Check the link.")
     if resp.status_code >= 400:
-        raise ImportError_(f"{urlparse(url).netloc} answered with error {resp.status_code}. "
-                           "Some sites block apps; try the recipe's print view link instead.")
+        raise ImportError_(f"{host} answered with error {resp.status_code}. Try again later, "
+                           "or write the recipe in yourself.")
     return from_html(resp.text, resp.url or url, scrape_html)
+
+
+# ---- reading the page's schema.org Recipe ourselves ------------------------------
+# recipe-scrapers flattens instructions into one list and mixes in each step's "name" (WP Recipe Maker
+# fills it with labels like "Step 1", "Preheat" or "skillet") and each section's name. Reading the
+# JSON-LD directly keeps sections as "# " headings and drops the throwaway labels.
+
+_LD_RE = re.compile(r"<script[^>]*application/ld\+json[^>]*>(.*?)</script>", re.S | re.I)
+_BLOCK_TAG_RE = re.compile(r"</?(?:br|p|div|li|ul|ol|h\d)\b[^>]*>", re.I)
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _clean(text) -> str:
+    if not isinstance(text, str):
+        return ""
+    text = html_lib.unescape(text)
+    text = html_lib.unescape(_TAG_RE.sub("", _BLOCK_TAG_RE.sub(" ", text)))
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _is_type(obj, name: str) -> bool:
+    t = obj.get("@type") if isinstance(obj, dict) else None
+    return t == name or (isinstance(t, list) and name in t)
+
+
+def _find_recipe(obj):
+    if isinstance(obj, list):
+        for x in obj:
+            if (found := _find_recipe(x)) is not None:
+                return found
+    elif isinstance(obj, dict):
+        if _is_type(obj, "Recipe"):
+            return obj
+        for v in obj.values():
+            if isinstance(v, (list, dict)) and (found := _find_recipe(v)) is not None:
+                return found
+    return None
+
+
+def _ld_recipe(html: str) -> dict | None:
+    for blob in _LD_RE.findall(html):
+        try:
+            data = json.loads(blob.strip(), strict=False)
+        except json.JSONDecodeError:
+            continue
+        if (found := _find_recipe(data)) is not None:
+            return found
+    return None
+
+
+def _step_text(step: dict) -> str:
+    text = _clean(step.get("text"))
+    name = _clean(step.get("name"))
+    if not text:
+        return name
+    # Keep a step name only when it says something the text doesn't ("Preheat the oven to 425°F").
+    # One- or two-word names ("Cut", "skillet") and "Step 3" are labels; drop them.
+    if (name and len(name.split()) >= 3 and not re.fullmatch(r"step\s*\d+\.?", name, re.I)
+            and name.rstrip(":.").lower() not in text.lower()):
+        return f"{name.rstrip()} {text}" if name.endswith((":", ".", "!", "?")) else f"{name}. {text}"
+    return text
+
+
+def _ld_instructions(node, out: list[str]) -> None:
+    if isinstance(node, str):
+        out.extend(_lines(_clean(node.replace("\n", "<br>")) if "<" in node else node))
+    elif isinstance(node, list):
+        for x in node:
+            _ld_instructions(x, out)
+    elif isinstance(node, dict):
+        children = node.get("itemListElement")
+        if _is_type(node, "HowToSection") or (children and not _is_type(node, "HowToStep")):
+            name = _clean(node.get("name")).rstrip(":")
+            if name:
+                out.append(f"# {name}")
+            _ld_instructions(children or [], out)
+        elif _is_type(node, "HowToTip"):
+            if tip := _clean(node.get("text")):
+                out.append(f"Tip: {tip}")
+        else:
+            if step := _step_text(node):
+                out.append(step)
+
+
+def instructions_from_ld(html: str) -> list[str]:
+    recipe = _ld_recipe(html)
+    if not recipe:
+        return []
+    out: list[str] = []
+    _ld_instructions(recipe.get("recipeInstructions"), out)
+    out = _strip_step_numbers([s for s in out if s])
+    # A lone heading at the top ("# Instructions") adds nothing; a list that is only headings is no use.
+    if out and out[0].startswith("# ") and sum(s.startswith("# ") for s in out) == 1:
+        out = out[1:]
+    return out if any(not s.startswith("# ") for s in out) else []
 
 
 def from_html(html: str, url: str, scrape_html=None) -> dict:
@@ -115,13 +218,15 @@ def from_html(html: str, url: str, scrape_html=None) -> dict:
     groups = get("ingredient_groups", []) or []
     if len(groups) > 1:
         for g in groups:
-            if getattr(g, "purpose", None):
-                ingredients.append(f"# {g.purpose}")
+            purpose = (getattr(g, "purpose", None) or "").strip().rstrip(":")
+            if purpose and purpose.lower() != "ingredients":
+                ingredients.append(f"# {purpose}")
             ingredients.extend(g.ingredients)
     else:
         ingredients = list(get("ingredients", []) or [])
     r["ingredients"] = [i.strip() for i in ingredients if i and i.strip()]
-    r["instructions"] = _strip_step_numbers(_lines(get("instructions_list", []) or get("instructions", "")))
+    r["instructions"] = (instructions_from_ld(html) or
+                         _strip_step_numbers(_lines(get("instructions_list", []) or get("instructions", ""))))
 
     tags = []
     for field in ("category", "cuisine"):
@@ -184,7 +289,9 @@ def mela_recipe(obj: dict) -> dict:
     r["cook_time"] = obj.get("cookTime") or None
     r["total_time"] = obj.get("totalTime") or None
     r["ingredients"] = _lines(obj.get("ingredients"))
-    r["instructions"] = _strip_step_numbers([ln for ln in _lines(obj.get("instructions")) if not ln.startswith("#")])
+    # Mela marks step sections with "#"; keep them as headings, like ingredient sections.
+    r["instructions"] = _strip_step_numbers([("# " + ln.lstrip("#").strip()) if ln.startswith("#") else ln
+                                             for ln in _lines(obj.get("instructions")) if ln.lstrip("#").strip()])
     r["notes"] = obj.get("notes") or ""
     r["tags"] = [str(c) for c in (obj.get("categories") or [])]
     r["favorite"] = bool(obj.get("favorite"))
