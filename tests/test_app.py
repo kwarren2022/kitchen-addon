@@ -1,0 +1,287 @@
+"""Run with:  pytest tests   (from the kitchen-addon folder, with kitchen_list/requirements.txt installed)"""
+import base64
+import gzip
+import io
+import json
+import os
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1] / "kitchen_list"
+sys.path.insert(0, str(ROOT))
+
+from app import importers, parsing  # noqa: E402
+
+PNG_1PX = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+)
+
+
+# ---- parsing ----------------------------------------------------------------
+
+@pytest.mark.parametrize("line,name,qty,note", [
+    ("2 cups flour", "Flour", "2 cups", ""),
+    ("1 1/2 tsp salt", "Salt", "1 1/2 tsp", ""),
+    ("½ cup sugar", "Sugar", "1/2 cup", ""),
+    ("1½ cups milk", "Milk", "1 1/2 cups", ""),
+    ("2 (14 oz) cans diced tomatoes, drained", "Diced tomatoes", "2 (14 oz) cans", "drained"),
+    ("3 large eggs", "Eggs", "3 large", ""),
+    ("1 onion, finely chopped", "Onion", "1", "finely chopped"),
+    ("Milk", "Milk", "", ""),
+    ("bananas x6", "Bananas", "6", ""),
+    ("2 carrots", "Carrots", "2", ""),
+    ("1-2 cloves garlic, minced", "Garlic", "1-2 cloves", "minced"),
+    ("Salt and pepper to taste", "Salt and pepper to taste", "", ""),
+    ("4 oz cream cheese (softened)", "Cream cheese", "4 oz", "softened"),
+])
+def test_parse_item(line, name, qty, note):
+    assert parsing.parse_item(line) == {"name": name, "qty": qty, "note": note}
+
+
+@pytest.mark.parametrize("name,cat", [
+    ("Bananas", "Produce"), ("Sweet potatoes", "Produce"), ("Milk", "Dairy & Eggs"),
+    ("Peanut butter", "Pantry"), ("Chicken thighs", "Meat & Seafood"), ("Paper towels", "Household"),
+    ("Ground cumin", "Baking & Spices"), ("Ice cream", "Frozen"), ("Rice", "Pantry"),
+    ("Eggplant", "Produce"), ("Mystery thing", "Other"),
+])
+def test_guess_category(name, cat):
+    assert parsing.guess_category(name) == cat
+
+
+def test_name_key_matches_plurals():
+    assert parsing.name_key("Tomatoes") == parsing.name_key("tomato")
+    assert parsing.name_key("Berries") == parsing.name_key("berry")
+    assert parsing.name_key("Eggs") == parsing.name_key("egg")
+    assert parsing.name_key("Swiss") == "swiss"
+
+
+@pytest.mark.parametrize("a,b,out", [
+    ("1 cup", "1/2 cup", "1 1/2 cup"),
+    ("2", "3", "5"),
+    ("1 lb", "2 lbs", "3 lb"),
+    ("1 can", "2 cups", "1 can + 2 cups"),
+    ("", "2", "2"),
+    ("2", "", "2"),
+])
+def test_merge_qty(a, b, out):
+    assert parsing.merge_qty(a, b) == out
+
+
+@pytest.mark.parametrize("value,minutes", [
+    ("PT1H30M", 90), ("PT45M", 45), ("1 hr 30 mins", 90), ("45 minutes", 45), ("1:15", 75),
+    (20, 20), ("", None), (None, None), ("about an hour", None), ("2 hours", 120), ("P0DT0H25M", 25),
+])
+def test_parse_minutes(value, minutes):
+    assert parsing.parse_minutes(value) == minutes
+
+
+# ---- importers ---------------------------------------------------------------
+
+RECIPE_HTML = """<html><head><title>Weeknight Chili</title>
+<script type="application/ld+json">{
+ "@context": "https://schema.org", "@type": "Recipe", "name": "Weeknight Chili",
+ "image": ["https://example.com/chili.jpg"], "recipeYield": "6 servings",
+ "prepTime": "PT15M", "cookTime": "PT45M", "totalTime": "PT1H",
+ "recipeCategory": "Dinner", "recipeCuisine": "American",
+ "recipeIngredient": ["1 lb ground beef", "1 onion, diced", "2 (15 oz) cans kidney beans"],
+ "recipeInstructions": [{"@type": "HowToStep", "text": "Brown the beef."},
+                        {"@type": "HowToStep", "text": "Add everything and simmer."}]
+}</script></head><body></body></html>"""
+
+
+def test_from_html_reads_schema_org():
+    r = importers.from_html(RECIPE_HTML, "https://example.com/chili")
+    assert r["title"] == "Weeknight Chili"
+    assert r["ingredients"] == ["1 lb ground beef", "1 onion, diced", "2 (15 oz) cans kidney beans"]
+    assert r["instructions"] == ["Brown the beef.", "Add everything and simmer."]
+    assert r["total_time"] == 60
+    assert r["image_url"] == "https://example.com/chili.jpg"
+    assert "Dinner" in r["tags"]
+
+
+def test_from_html_without_recipe_gives_clear_error():
+    with pytest.raises(importers.ImportError_, match="recipe"):
+        importers.from_html("<html><body>Hello</body></html>", "https://example.com/x")
+
+
+def test_check_url_pulls_link_out_of_shared_text():
+    assert importers.check_url("Look at this https://example.com/a/b?c=1") == "https://example.com/a/b?c=1"
+    with pytest.raises(importers.ImportError_):
+        importers.check_url("not a link")
+    with pytest.raises(importers.ImportError_):
+        importers.check_url("file:///etc/passwd")
+
+
+def mela(title="Pancakes"):
+    return {
+        "id": "x", "title": title, "text": "Fluffy", "yield": "4", "prepTime": "10 min", "cookTime": "15 min",
+        "ingredients": "# Batter\n1 cup flour\n1 egg\n\n1 cup milk", "instructions": "Mix.\nCook.",
+        "categories": ["Breakfast"], "favorite": True, "link": "https://example.com/pancakes",
+        "images": [base64.b64encode(PNG_1PX).decode()],
+    }
+
+
+def paprika(name="Soup"):
+    obj = {"name": name, "ingredients": "1 onion\n2 cups stock", "directions": "1. Chop.\n2. Simmer.",
+           "servings": "2", "prep_time": "5 mins", "cook_time": "20 mins", "categories": ["Lunch"],
+           "photo_data": base64.b64encode(PNG_1PX).decode(), "rating": 5, "source_url": None}
+    return gzip.compress(json.dumps(obj).encode())
+
+
+def test_mela_archive():
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("Pancakes.melarecipe", json.dumps(mela()))
+        zf.writestr("Waffles.melarecipe", json.dumps(mela("Waffles")))
+        zf.writestr("broken.melarecipe", "{not json")
+    recipes, problems = importers.from_file("Recipes.melarecipes", buf.getvalue())
+    assert [r["title"] for r in recipes] == ["Pancakes", "Waffles"]
+    assert recipes[0]["ingredients"] == ["# Batter", "1 cup flour", "1 egg", "1 cup milk"]
+    assert recipes[0]["image_bytes"] == PNG_1PX
+    assert recipes[0]["favorite"] is True
+    assert len(problems) == 1
+
+
+def test_paprika_archive():
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("Soup.paprikarecipe", paprika())
+    recipes, problems = importers.from_file("Export.paprikarecipes", buf.getvalue())
+    assert problems == []
+    assert recipes[0]["title"] == "Soup"
+    assert recipes[0]["instructions"] == ["Chop.", "Simmer."]
+    assert recipes[0]["image_bytes"] == PNG_1PX
+
+
+def test_unknown_file_type():
+    with pytest.raises(importers.ImportError_, match="Mela"):
+        importers.from_file("notes.txt", b"hello")
+
+
+# ---- API -----------------------------------------------------------------------
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    for mod in [m for m in sys.modules if m == "app.main"]:
+        del sys.modules[mod]
+    from fastapi.testclient import TestClient
+    from app import main
+    monkeypatch.setattr(main.importers, "download_image", lambda url: (PNG_1PX, "image/png"))
+    return TestClient(main.app, headers={"X-Remote-User-Display-Name": "Sam"})
+
+
+def test_list_flow(client):
+    st = client.get("/api/state").json()
+    assert st["me"] == "Sam"
+    lid = st["list_id"]
+    assert client.post(f"/api/lists/{lid}/items", json={"text": "2 bananas"}).json()["merged"] is False
+    assert client.post(f"/api/lists/{lid}/items", json={"text": "3 banana"}).json()["merged"] is True
+    client.post(f"/api/lists/{lid}/items", json={"text": "milk"})
+    items = client.get(f"/api/state?list_id={lid}").json()["items"]
+    assert {(i["name"], i["qty"], i["category"]) for i in items} == {("Bananas", "5", "Produce"), ("Milk", "", "Dairy & Eggs")}
+
+    milk = next(i for i in items if i["name"] == "Milk")
+    client.patch(f"/api/items/{milk['id']}", json={"checked": True})
+    milk = next(i for i in client.get("/api/state").json()["items"] if i["name"] == "Milk")
+    assert milk["checked"] and milk["checked_by"] == "Sam"
+
+    # Moving an item to another section is remembered for next time.
+    bananas = next(i for i in items if i["name"] == "Bananas")
+    client.patch(f"/api/items/{bananas['id']}", json={"category": "Snacks"})
+    assert client.post(f"/api/lists/{lid}/clear-checked").json()["removed"] == 1
+    client.delete(f"/api/items/{bananas['id']}")
+    client.post(f"/api/lists/{lid}/items", json={"text": "bananas"})
+    assert client.get("/api/state").json()["items"][0]["category"] == "Snacks"
+    assert "Bananas" in client.get("/api/suggestions").json()["names"]
+
+    assert client.patch("/api/items/9999", json={"checked": True}).status_code == 404
+    assert client.patch(f"/api/items/{bananas['id']}", json={"category": "Nope"}).status_code in (400, 404)
+
+
+def test_state_tolerates_missing_or_stale_list_id(client):
+    first = client.get("/api/state").json()["list_id"]
+    assert client.get("/api/state?list_id=").json()["list_id"] == first
+    assert client.get("/api/state?list_id=999").json()["list_id"] == first
+    assert client.get("/api/state?list_id=abc").json()["list_id"] == first
+
+
+def test_lists_crud(client):
+    new = client.post("/api/lists", json={"name": "Costco"}).json()
+    assert {l["name"] for l in client.get("/api/state").json()["lists"]} == {"Groceries", "Costco"}
+    client.patch(f"/api/lists/{new['id']}", json={"name": "Sam's Club"})
+    assert client.delete(f"/api/lists/{new['id']}").status_code == 200
+    only = client.get("/api/state").json()["lists"][0]["id"]
+    assert client.delete(f"/api/lists/{only}").status_code == 400  # keep at least one
+
+
+def test_recipe_url_import_and_add_to_list(client, monkeypatch):
+    from app import main
+
+    monkeypatch.setattr(main.importers, "from_url",
+                        lambda url: importers.from_html(RECIPE_HTML, "https://example.com/chili"))
+    out = client.post("/api/recipes/import-url", json={"url": "https://example.com/chili"})
+    assert out.status_code == 201, out.text
+    rid = out.json()["id"]
+    r = client.get(f"/api/recipes/{rid}").json()
+    assert r["title"] == "Weeknight Chili" and r["image"].endswith(".png")
+    assert client.get(f"/images/{r['image']}").content == PNG_1PX
+
+    again = client.post("/api/recipes/import-url", json={"url": "https://example.com/chili"}).json()
+    assert again == {"id": rid, "existing": True}
+
+    lid = client.get("/api/state").json()["list_id"]
+    client.post(f"/api/lists/{lid}/items", json={"text": "1 onion"})
+    out = client.post(f"/api/recipes/{rid}/to-list", json={"list_id": lid, "ingredients": r["ingredients"]}).json()
+    assert out == {"added": 2, "merged": 1}
+    items = client.get("/api/state").json()["items"]
+    onion = next(i for i in items if i["name"] == "Onion")
+    assert onion["qty"] == "2"
+    beef = next(i for i in items if i["name"] == "Ground beef")
+    assert beef["recipe_title"] == "Weeknight Chili" and beef["category"] == "Meat & Seafood"
+
+    assert client.delete(f"/api/recipes/{rid}").status_code == 200
+    assert client.get(f"/images/{r['image']}").status_code == 404
+    # Items stay on the list after the recipe is deleted.
+    assert any(i["name"] == "Ground beef" for i in client.get("/api/state").json()["items"])
+
+
+def test_file_import_export_roundtrip(client):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("a.melarecipe", json.dumps(mela()))
+    out = client.post("/api/recipes/import-file", files={"file": ("x.melarecipes", buf.getvalue())}).json()
+    assert out["imported"] == 1
+    backup = client.get("/api/export")
+    assert backup.status_code == 200
+    data = backup.json()
+    assert data["recipes"][0]["image_data"]
+    out = client.post("/api/recipes/import-file", files={"file": ("backup.json", backup.content)}).json()
+    assert out["imported"] == 1
+    assert len(client.get("/api/recipes").json()["recipes"]) == 2
+    assert len(client.get("/api/recipes?q=flour").json()["recipes"]) == 2
+
+
+def test_manual_recipe_validation(client):
+    assert client.post("/api/recipes", json={"title": ""}).status_code == 422
+    rid = client.post("/api/recipes", json={"title": "Toast", "prep_time": "5 min", "ingredients": ["bread"]}).json()["id"]
+    assert client.get(f"/api/recipes/{rid}").json()["prep_time"] == 5
+    assert client.patch(f"/api/recipes/{rid}", json={"title": "  "}).status_code == 400
+
+
+def test_websocket_announces_changes(client):
+    with client.websocket_connect("/ws") as ws:
+        first = ws.receive_json()["rev"]
+        lid = client.get("/api/state").json()["list_id"]
+        client.post(f"/api/lists/{lid}/items", json={"text": "eggs"})
+        assert ws.receive_json()["rev"] == first + 1
+
+
+def test_index_and_health(client):
+    page = client.get("/")
+    assert "static/app.js?v=" in page.text and "__VERSION__" not in page.text
+    assert client.get("/healthz").json()["ok"] is True
+    assert client.get("/images/..%2Fkitchen.db").status_code == 404
