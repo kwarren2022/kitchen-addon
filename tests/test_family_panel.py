@@ -213,6 +213,58 @@ def test_photos_are_small_in_lists_and_files_are_kept(env):
         assert path in page.text and "immutable" in env.get("/" + path).headers["cache-control"]
 
 
+def test_slideshow_photos(env):
+    import io
+
+    from PIL import Image
+    def jpeg(color, size=(3000, 2000), **kw):
+        out = io.BytesIO()
+        Image.new("RGB", size, color).save(out, "JPEG", **kw)
+        return out.getvalue()
+    exif = Image.Exif()
+    exif[0x0112], exif[0x010F] = 6, "SecretCam"  # turned on its side, and a detail that must not be kept
+    exif.get_ifd(0x8825)[1] = "N"
+    first = jpeg("red", exif=exif)
+    assert b"SecretCam" in first
+    assert env.get("/api/photos").json()["ids"] == [] and env.get("/api/state").json()["photos"]["count"] == 0
+    assert env.post("/api/photos", content=first).json() == {"added": True}
+    assert env.post("/api/photos", content=first).json() == {"added": False}  # picked twice
+    time.sleep(0.01)
+    assert env.post("/api/photos", content=jpeg("blue", (300, 200))).json() == {"added": True}
+    assert env.post("/api/photos", content=b"not a photo").status_code == 415
+    assert env.post("/api/photos", content=b"").status_code == 415
+    assert env.post("/api/photos", content=bytes(26 * 1024 * 1024)).status_code == 413
+
+    red, blue = env.get("/api/photos").json()["ids"]
+    r = env.get(f"/api/photos/{red}")
+    assert Image.open(io.BytesIO(r.content)).size == (1365, 2048) and b"SecretCam" not in r.content
+    assert not Image.open(io.BytesIO(r.content)).getexif() and "immutable" in r.headers["cache-control"]
+    assert Image.open(io.BytesIO(env.get(f"/api/photos/{red}?thumb=1").content)).size == (240, 240)
+    assert Image.open(io.BytesIO(env.get(f"/api/photos/{blue}").content)).size == (300, 200)
+    for bad in ("nope", "..%2Foptions", "0000000000000-0000000000000000"):
+        assert env.get(f"/api/photos/{bad}").status_code == 404
+
+    assert env.post("/api/photos/remove", json={"ids": [red]}).status_code == 403
+    unlock(env)
+    assert wait(lambda: env.get("/api/state").json()["parent"])
+    assert env.post("/api/photos/remove", json={"ids": [red, "nope"]}).json() == {"removed": 1}
+    assert env.get("/api/photos").json()["ids"] == [blue] and env.get(f"/api/photos/{red}").status_code == 404
+    assert env.get("/api/state").json()["photos"]["count"] == 1
+
+
+def test_slideshow_photos_survive_a_restart(tmp_path):
+    code = """import io
+from PIL import Image
+from panel import photos
+out = io.BytesIO(); Image.new("RGB", (40, 30)).save(out, "PNG")
+a = photos.Photos(); a.add(out.getvalue())
+(photos.FOLDER / "1234567890123-0123456789abcdef.part").write_bytes(b"half")
+print(photos.Photos().ids == a.ids, len(a.ids))"""
+    out = subprocess.run([sys.executable, "-c", code], cwd=run_panel.ROOT / "family_panel", capture_output=True, text=True,
+                         env={**__import__("os").environ, "DATA_DIR": str(tmp_path)})
+    assert out.stdout.strip() == "True 1", out.stderr
+
+
 def test_pin_guessing_is_slowed(env):
     codes = [env.post("/api/parent/unlock", json={"pin": f"000{i}"}).status_code for i in range(6)]
     assert codes == [403] * 5 + [429]

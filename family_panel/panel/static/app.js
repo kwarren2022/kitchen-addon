@@ -21,7 +21,7 @@ const REPEATS = { "": "Doesn't repeat", DAILY: "Every day", WEEKLY: "Every week"
 
 let S = null;                       // /api/state
 let meals = null, mealsError = "", sky = null;
-let tab = TABS[location.hash.slice(1)] ? location.hash.slice(1) : "Today";
+let tab = [...Object.keys(TABS), "Photos"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "Today";
 let month = "", day = "";           // "2026-12", "2026-12-22"
 let hidden = new Set(JSON.parse(localStorage.getItem("fp-hidden") || "[]"));
 const loaded = { soon: null, month: null };  // {key, events, problems}
@@ -60,10 +60,10 @@ async function api(method, path, body) {
   return out;
 }
 let toastTimer;
-function toast(text) {
+function toast(text, stay = false) {
   $("#toast").textContent = text;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { $("#toast").textContent = ""; }, 4500);
+  if (!stay) toastTimer = setTimeout(() => { $("#toast").textContent = ""; }, 4500);
 }
 const attempt = async (fn) => { try { return await fn() ?? true; } catch (e) { toast(e.message); return null; } };
 
@@ -195,25 +195,78 @@ function houseLine() {
   return bits.length ? `<button class="row" data-do="tab" data-tab="House"><span class="grow"><b>House</b><small>${esc(bits.join(" · "))}</small></span></button>` : "";
 }
 
-// ---- clock screen -------------------------------------------------------------
+// ---- clock and slideshow screen -------------------------------------------------------------
 let touched = Date.now();
 const idle = $("#idle");
+idle.prepend(...[0, 1].map(() => Object.assign(new Image(), { alt: "" })));  // two, to fade between
 function drawIdle() {
   const h = +houseNow().slice(11, 13), e = loaded.soon && upcoming(onDay(loaded.soon.events, S.today));
-  idle.className = h >= 21 || h < 6 ? "night" : "";
+  const night = h >= 21 || h < 6, pictures = album.ids.length > 0 && (!night || asked);
+  idle.className = pictures ? "photos" : night ? "night" : "";
+  if (pictures && !slideTimer) nextSlide();
+  if (!pictures) stopSlides();
   // Moves a little each minute so nothing burns into the screen.
-  idle.innerHTML = `<div style="transform:translate(${Math.random() * 24 - 12}px,${Math.random() * 24 - 12}px)">${bigClock()}<p style="margin-top:28px">${longDay(S.today)}</p>
+  $(".info", idle).innerHTML = `<div style="transform:translate(${Math.random() * 24 - 12}px,${Math.random() * 24 - 12}px)">${bigClock()}<p class="date">${longDay(S.today)}</p>
     ${S.weather ? `<p>${degrees(S.weather.temp)} ${esc(WEATHER[S.weather.state] || S.weather.state)}</p>` : ""}${e ? `<p>${esc(e.title)} at ${clock(e.start)}</p>` : ""}</div>`;
+}
+const SLIDE = 30000;
+let album = { rev: 0, ids: [] }, queue = [], slideTimer = 0, asked = false, awake = null;
+async function loadAlbum() {
+  if (S?.photos && S.photos.rev !== album.rev) {
+    album = await api("GET", "api/photos");
+    queue = queue.filter((i) => album.ids.includes(i));
+  }
+}
+async function nextSlide() {
+  clearTimeout(slideTimer);
+  slideTimer = setTimeout(nextSlide, SLIDE);
+  if (document.hidden) return;
+  if (!queue.length) {  // every photo once, in a new order each time round
+    queue = [...album.ids];
+    for (let i = queue.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [queue[i], queue[j]] = [queue[j], queue[i]]; }
+    if (queue.length > 1 && queue.at(-1) === idle.dataset.photo) queue.reverse();
+  }
+  const id = queue.pop(), [a, b] = idle.querySelectorAll("img"), next = a.classList.contains("show") ? b : a;
+  if (!id || id === idle.dataset.photo) return;
+  next.src = `api/photos/${id}`;
+  try { await next.decode(); } catch { return; }
+  if (idle.hidden || !slideTimer) return;
+  // Fill the screen unless that would cut off much of the photo, as with a tall photo on a wide screen.
+  const shape = next.naturalWidth / next.naturalHeight / (innerWidth / innerHeight);
+  next.style.objectFit = Math.min(shape, 1 / shape) > 0.65 ? "cover" : "contain";
+  idle.dataset.photo = id;
+  next.classList.add("show");
+  (next === a ? b : a).classList.remove("show");
+}
+function stopSlides() {
+  clearTimeout(slideTimer);
+  slideTimer = 0;
+  delete idle.dataset.photo;
+  for (const i of idle.querySelectorAll("img")) { i.classList.remove("show"); i.removeAttribute("src"); }
+}
+async function showIdle(byHand = false) {
+  asked = byHand;
+  idle.hidden = false;
+  await loadAlbum().catch(() => {});
+  if (idle.hidden) return;
+  drawIdle();
+  if (byHand) awake = await navigator.wakeLock?.request("screen").catch(() => null);
+}
+function wake() {
+  idle.hidden = true; asked = false;
+  awake?.release(); awake = null;
+  stopSlides();
 }
 function minute() {
   if (!S || document.hidden) return;
+  if (asked && !idle.hidden) return showIdle(true);
   const due = S.idle_minutes && innerWidth >= 720 && !sheet.open && Date.now() - touched > S.idle_minutes * 60000;
-  if (due) { if (idle.hidden) ACT.tab({ tab: "Today" }); idle.hidden = false; drawIdle(); } else draw();
+  if (due) { if (idle.hidden) ACT.tab({ tab: "Today" }); showIdle(); } else draw();
 }
 for (const type of ["pointerdown", "keydown"]) {
   addEventListener(type, (e) => {
     touched = Date.now();
-    if (!idle.hidden) { idle.hidden = true; e.preventDefault(); e.stopPropagation(); swallow = true; setTimeout(() => { swallow = false; }, 400); draw(); }
+    if (!idle.hidden) { wake(); e.preventDefault(); e.stopPropagation(); swallow = true; setTimeout(() => { swallow = false; }, 400); draw(); }
   }, true);
 }
 let swallow = false;  // the tap that wakes the screen must not also press what's under it
@@ -294,14 +347,25 @@ const VIEWS = {
     const temps = S.temperatures.length ? `<h3>Around the house</h3>${S.temperatures.map((t) => `<div class="row"><span class="grow">${esc(t.name)}</span><b>${t.state == null ? "Offline" : degrees(t.state)}</b></div>`).join("")}` : "";
     const lights = S.lights.length ? `<section><h2>Lights</h2>${S.lights.map((l) => l.state == null ? `<div class="row"><b class="grow">${esc(l.name)}</b><small>Offline</small></div>`
       : `<button class="row ${l.state === "on" ? "on" : ""}" role="switch" aria-checked="${l.state === "on"}" data-do="light" data-id="${esc(l.id)}"><b class="grow">${esc(l.name)}</b><span class="sw"></span></button>`).join("")}</section>` : "";
-    const speakers = S.speakers.length ? `<section><h2>Speakers</h2>${S.speakers.map((s) => {
+    const slides = `<h2 class="gap">Photos</h2><button class="row" data-do="tab" data-tab="Photos"><span class="grow"><b>Slideshow</b><small>${S.photos.count ? plural(S.photos.count, "photo") : "Add photos to show when nobody's using the panel"}</small></span><b>Open ›</b></button>`;
+    const speakers = S.speakers.length ? `<h2>Speakers</h2>${S.speakers.map((s) => {
       const active = ["playing", "paused", "buffering"].includes(s.state);
       return `<div class="row"><span class="grow"><b>${esc(s.name)}</b><small>${s.state == null ? "Offline" : active ? esc(s.title || (s.state === "paused" ? "Paused" : "Playing")) : "Nothing playing"}</small></span>
         ${active ? `${s.volume != null ? `<button class="btn" data-do="volume" data-id="${esc(s.id)}" data-n="-0.1" aria-label="${esc(s.name)} quieter">−</button><button class="btn" data-do="volume" data-id="${esc(s.id)}" data-n="0.1" aria-label="${esc(s.name)} louder">+</button>` : ""}
         <button class="btn" data-do="play" data-id="${esc(s.id)}">${s.state === "paused" ? "Play" : "Pause"}</button>` : ""}</div>`;
-    }).join("")}</section>` : "";
+    }).join("")}` : "";
     return `<header><h1>House</h1>${S.internet ? `<span class="aside">Internet is ${S.internet === "on" ? "up" : "down"}</span>` : ""}</header>
-      <div class="cols two three">${thermostat || temps ? `<section>${thermostat}${temps}</section>` : ""}${lights}${speakers}</div>`;
+      <div class="cols two three">${thermostat || temps ? `<section>${thermostat}${temps}</section>` : ""}${lights}<section>${speakers}${slides}</section></div>`;
+  },
+
+  Photos() {
+    const n = album.ids.length, ready = album.rev === S.photos.rev;
+    return `<header><h1>Photos</h1><button class="btn" data-do="tab" data-tab="House">‹ House</button></header>
+      <div class="btns tools"><button class="btn go" data-do="addphotos">Add photos</button>
+        ${n ? '<button class="btn" data-do="slideshow">Start slideshow</button>' : ""}<button class="btn danger" data-do="askremove" hidden></button></div>
+      <p class="muted">${n ? `${plural(n, "photo")}. Tap the ones you want to remove.` : ready ? "No photos yet. Open this page on your phone, tap Add photos, and pick as many as you like." : "Loading…"}
+        ${S.idle_minutes ? `They show on tablets and other large screens after ${plural(S.idle_minutes, "minute")} without a touch.` : "To have them start by themselves, set the idle minutes on this app's Configuration tab."}</p>
+      <div class="tiles">${[...album.ids].reverse().map((id) => `<button data-do="pickphoto" data-id="${id}" aria-pressed="false" aria-label="Photo added ${new Date(+id.slice(0, 13)).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}"><img alt="" loading="lazy" width="240" height="240" src="api/photos/${id}?thumb=1"></button>`).join("")}</div>`;
   },
 };
 
@@ -311,6 +375,51 @@ function mealsView() {
   return `${mealsError ? `<p class="warn">${esc(mealsError)}</p>` : ""}${rows || '<p class="muted">Nothing picked yet. Tap Want to cook on a recipe in Kitchen List.</p>'}
     <${S.kitchen_panel ? 'button data-do="kitchen"' : "div"} class="row"><span class="grow"><b>${esc(meals.list_name)}</b><small>${meals.to_buy ? `${meals.to_buy} to buy: ${esc(meals.some.join(", "))}${meals.to_buy > meals.some.length ? "…" : ""}` : "Nothing to buy"}</small></span>${S.kitchen_panel ? "<b>Open ›</b>" : ""}</${S.kitchen_panel ? "button" : "div"}>`;
 }
+
+// Which photos are picked stays out of the page's HTML, so picking one doesn't rebuild every picture.
+const picked = new Set();
+function showPicked() {
+  for (const i of picked) if (!album.ids.includes(i)) picked.delete(i);
+  for (const b of document.querySelectorAll(".tiles button")) b.setAttribute("aria-pressed", picked.has(b.dataset.id));
+  const b = $("[data-do=askremove]");
+  if (b) { b.hidden = !picked.size; b.textContent = `Remove ${plural(picked.size, "photo")}`; }
+}
+// Phones hold photos far larger than a wall tablet needs, so shrink them before sending. This also turns HEIC into JPEG.
+async function shrink(file) {
+  const url = URL.createObjectURL(file), img = new Image();
+  try {
+    img.src = url;
+    await img.decode();
+    const k = Math.min(1, 2048 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = Object.assign(document.createElement("canvas"), { width: Math.round(img.naturalWidth * k), height: Math.round(img.naturalHeight * k) });
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    const out = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.88));
+    c.width = c.height = 0;  // iPhones are slow to free this otherwise
+    return out || file;
+  } catch { return file; } finally { URL.revokeObjectURL(url); }
+}
+let sending = false;
+async function addPhotos(files) {
+  if (sending || !files.length) return;
+  sending = true;
+  let added = 0, had = 0, failed = 0, why = "";
+  for (const [i, f] of files.entries()) {
+    toast(`Adding ${i + 1} of ${files.length}. Keep this open.`, true);
+    try {
+      const r = await fetch("api/photos", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: await shrink(f) });
+      const out = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(typeof out.detail === "string" ? out.detail : "Home Assistant didn't accept it.");
+      if (out.added) added++; else had++;
+    } catch (e) {
+      failed++;
+      why = e instanceof TypeError ? "The connection dropped." : e.message;
+    }
+  }
+  sending = false;
+  toast([added || !had && !failed ? `Added ${plural(added, "photo")}.` : "", had ? `${had} already there.` : "", failed ? `${failed} didn't go. ${why}` : ""].filter(Boolean).join(" "));
+  refresh(false);
+}
+$("#pick").addEventListener("change", (e) => { const files = [...e.target.files]; e.target.value = ""; addPhotos(files); });
 
 let lastHtml = "";
 function draw() {
@@ -328,9 +437,14 @@ function draw() {
     $("#view").innerHTML = lastHtml = html;
     if (key) [...document.querySelectorAll("#view [data-do]")].find((b) => JSON.stringify(b.dataset) === key)?.focus({ preventScroll: true });
   }
-  if ($("#nav").dataset.tab !== tab) {
-    $("#nav").dataset.tab = tab;
-    $("#nav").innerHTML = Object.entries(TABS).map(([t, d]) => `<button data-do="tab" data-tab="${t}" ${t === tab ? 'aria-current="page"' : ""}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>${t}</button>`).join("");
+  if (tab === "Photos") {
+    showPicked();
+    if (album.rev !== S.photos.rev) loadAlbum().then(() => { if (album.rev === S.photos.rev) draw(); }, (e) => toast(e.message));
+  }
+  const at = tab === "Photos" ? "House" : tab;
+  if ($("#nav").dataset.tab !== at) {
+    $("#nav").dataset.tab = at;
+    $("#nav").innerHTML = Object.entries(TABS).map(([t, d]) => `<button data-do="tab" data-tab="${t}" ${t === at ? 'aria-current="page"' : ""}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>${t}</button>`).join("");
   }
 }
 
@@ -542,6 +656,18 @@ const ACT = {
       await new Promise((r) => setTimeout(r, 1500));  // give the thermostat time to report back
       if (wantedTemp === t) { wantedTemp = null; refresh(); }
     }, 900);
+  },
+  addphotos: () => { if (sending) toast("Still adding the last ones", true); else $("#pick").click(); },
+  slideshow: () => showIdle(true),
+  pickphoto: (d) => { if (!picked.delete(d.id)) picked.add(d.id); showPicked(); },
+  askremove: () => open(`<h1>Remove ${plural(picked.size, "photo")}?</h1><p>This takes ${picked.size === 1 ? "it" : "them"} out of the slideshow. Your phone and iCloud keep ${picked.size === 1 ? "theirs" : "their copies"}.</p>
+    <div class="btns"><button class="btn" data-do="close">Keep</button><button class="btn danger" data-do="removephotos">Remove</button></div>`, true),
+  removephotos: () => {
+    const go = async () => {
+      const out = await attempt(() => api("POST", "api/photos/remove", { ids: [...picked] }));
+      if (out) { picked.clear(); sheet.close(); toast(`Removed ${plural(out.removed, "photo")}`); refresh(false); }
+    };
+    return S.parent ? go() : pinSheet(go);
   },
   meal: (d) => mealSheet(meals.recipes.find((r) => r.id === +d.id)),
   cooked: async (d, b) => { b.disabled = true; if (await attempt(() => api("POST", `api/meals/${d.id}/cooked`))) { sheet.close(); refresh(); } else b.disabled = false; },

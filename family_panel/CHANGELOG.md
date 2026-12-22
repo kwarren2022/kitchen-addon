@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0
+- Photo slideshow: add photos from your phone under House > Photos. They show on a wall tablet when nobody is using it, with the time, weather and next event.
+- Start the slideshow by hand on any screen. Removing photos needs the grown-up PIN.
+
 ## 0.1.2
 - Opens faster: small copies of meal photos, and files are kept between visits.
 - Lighter on phones and wall tablets: a light or sensor changing no longer reloads every calendar and meal.

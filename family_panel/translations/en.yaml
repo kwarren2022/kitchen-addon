@@ -18,8 +18,8 @@ configuration:
     name: Kitchen List address
     description: Leave empty. Only needed when Kitchen List was installed from somewhere else.
   idle_minutes:
-    name: Clock screen after (minutes)
-    description: On tablets and other large screens, show a big clock when nobody has touched the panel for this long. 0 turns it off.
+    name: Slideshow or clock after (minutes)
+    description: On tablets and other large screens, show your photos, or a big clock, when nobody has touched the panel for this long. 0 turns it off.
   calendars:
     name: Calendars
     description: One per person. Calendars with the same name share a color and a button. Color is optional, such as "#6B5FC4". Person is optional, such as person.sam, and shows who is home.

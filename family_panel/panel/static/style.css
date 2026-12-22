@@ -156,9 +156,30 @@ header { display: flex; align-items: center; gap: 12px; min-height: 46px; margin
   position: fixed; inset: 0; z-index: 20; display: grid; place-content: center; gap: 18px; text-align: center;
   background: #0b1512; color: #e7efe9; font-size: 26px; font-weight: 700; padding: 40px;
 }
+#idle p { margin: 0 0 8px; }
+#idle .date { margin-top: 28px; }
+#idle img { position: absolute; inset: 0; width: 100%; height: 100%; background: #000; opacity: 0; transition: opacity 1.4s ease-out; }
+#idle img.show { opacity: 1; }
+#idle.photos { background: #000; color: #fff; place-content: end start; text-align: left; padding: 40px 48px; font-size: 22px; }
+#idle.photos::after { content: ""; position: absolute; inset: 35% 0 0; background: linear-gradient(#0000, #0009 45%, #000c); }
+#idle.photos .info { position: relative; z-index: 1; }
+#idle.photos .date { margin-top: 14px; }
 #idle .clock { display: block; font-size: min(26vw, 260px); }
 #idle .clock small { color: inherit; font-size: 40px; }
+#idle.photos .clock { font-size: min(18vw, 96px); }
+#idle.photos .clock small { font-size: 26px; }
 #idle.night { background: #000; color: #a3522e; }
+
+/* photos */
+.gap { margin-top: 24px; }
+.gap:first-child { margin-top: 0; }
+.tools { margin: 0 0 12px; }
+.tools .btn { flex: none; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 6px; }
+.tiles button { position: relative; padding: 0; border-radius: 8px; overflow: hidden; background: var(--surface); aspect-ratio: 1; }
+.tiles img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.tiles [aria-pressed="true"]::after { content: ""; position: absolute; inset: 0; border: 4px solid var(--sticker); border-radius: 8px; }
+.tiles [aria-pressed="true"] img { opacity: .45; }
 
 /* tabs */
 nav {

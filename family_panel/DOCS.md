@@ -9,7 +9,7 @@ Everything is on this app's **Configuration** tab. Use **⋮ → Edit in YAML** 
 ```yaml
 weather: weather.home
 climate: climate.thermostat
-idle_minutes: 10       # big clock on a wall tablet when idle; 0 = off
+idle_minutes: 10       # photos, or a big clock, on a wall tablet when idle; 0 = off
 calendars:
   - entity: calendar.sam
     name: Sam
@@ -43,6 +43,18 @@ calendar over, choose to upload an iCalendar (.ics) file when you add it.
 Events on Local Calendars can be added, changed and deleted from the panel. Repeating events can be added and
 deleted, but not changed. Google calendars still show, and can be added to if Home Assistant has write access.
 Local Calendars don't appear in the iPhone Calendar app; use the Family screen in the Home Assistant app instead.
+
+## Photo slideshow
+
+On your phone, open **Family → House → Photos** and tap **Add photos**. Pick as many as you like, and keep the page
+open until it finishes. On an iPhone this includes everything in iCloud Photos.
+
+The app keeps smaller copies (up to 2048 pixels) on your Home Assistant box, without the place they were taken. They
+are included in Home Assistant backups. Photos show on tablets and other large screens after `idle_minutes`
+without a touch, and any touch brings the panel back. From 9 PM to 6 AM a dim clock shows instead. **Start slideshow**
+shows them right away on any screen. Set the tablet itself to stay awake.
+
+To remove photos, tap them on the Photos page and choose **Remove**. It needs the grown-up PIN.
 
 ## Meals
 

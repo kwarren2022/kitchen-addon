@@ -16,15 +16,16 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field, model_validator
 
 from . import settings
 from .ha import HAError, HomeAssistant
+from .photos import MAX_BYTES, MOST, NotAPhoto, Photos
 
-VERSION = "0.1.2"
+VERSION = "0.2.0"
 STATIC_DIR = Path(__file__).parent / "static"
 INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
 CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
@@ -113,6 +114,8 @@ async def _reload_points() -> None:
 
 ha = HomeAssistant(os.environ.get("HA_API_URL", "http://supervisor/core/api"),
                    os.environ.get("HA_WS_URL", "ws://supervisor/core/websocket"), TOKEN, ha_changed)
+photos = Photos()
+adding = asyncio.Lock()  # one at a time: opening a big photo takes a lot of memory
 kitchen = httpx.AsyncClient(base_url=KITCHEN_URL, timeout=8)
 
 
@@ -266,7 +269,7 @@ def snapshot() -> dict:
         "lights": [device(x) for x in opts["lights"]],
         "speakers": [{**device(s), "title": ha.attr(s["entity"], "media_title"),
                       "volume": ha.attr(s["entity"], "volume_level")} for s in opts["speakers"]],
-        "kitchen_panel": KITCHEN_PANEL,
+        "kitchen_panel": KITCHEN_PANEL, "photos": {"count": len(photos.ids), "rev": photos.rev},
     }
 
 
@@ -685,3 +688,53 @@ async def photo(name: str, thumb: bool = False):
             _thumbs[name] = small
             return Response(small, media_type="image/webp", headers=cache)
     return Response(resp.content, media_type=kind, headers=cache)
+
+
+# ---- photos for the slideshow --------------------------------------------------------
+
+@app.get("/api/photos")
+async def photo_list():
+    return {"rev": photos.rev, "ids": photos.ids}
+
+
+@app.post("/api/photos", status_code=201)
+async def add_photo(request: Request):
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > MAX_BYTES:
+            raise fail("That photo is over 25 MB.", 413)
+    async with adding:
+        if len(photos.ids) >= MOST:
+            raise fail(f"The slideshow is full at {MOST} photos. Remove some first.", 409)
+        try:
+            new = await asyncio.to_thread(photos.add, bytes(data))
+        except NotAPhoto:
+            raise fail("That isn't a photo this app can open.", 415) from None
+        except OSError as exc:
+            log.warning("Couldn't save a photo: %s", exc)
+            raise fail("Couldn't save the photo. Home Assistant may be out of space.", 507) from exc
+    if new:
+        await hub.changed()
+    return {"added": new}
+
+
+class PhotoIds(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=MOST)
+
+
+@app.post("/api/photos/remove")
+async def remove_photos(body: PhotoIds):
+    grown_up()
+    async with adding:
+        removed = photos.remove(set(body.ids))
+    await hub.changed()
+    return {"removed": removed}
+
+
+@app.get("/api/photos/{photo_id}")
+async def slideshow_photo(photo_id: str, thumb: bool = False):
+    path = photos.path(photo_id, thumb)
+    if path is None or not path.is_file():
+        raise fail("No such photo.", 404)
+    return FileResponse(path, headers={"Cache-Control": "private, max-age=31536000, immutable"})
