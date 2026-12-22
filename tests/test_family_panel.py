@@ -1,5 +1,7 @@
 """Family Panel against a pretend Home Assistant and the real Kitchen List. Run with: pytest tests"""
 import socket
+import subprocess
+import sys
 import time
 from datetime import timedelta
 
@@ -82,6 +84,26 @@ def test_state_events_forecast_and_meals(env):
     env.post(f"/api/meals/{m['recipes'][0]['id']}/cooked").raise_for_status()
     assert [r["title"] for r in env.get("/api/meals").json()["recipes"]] == ["Tomato soup"]
     assert env.get("/api/meals/photo/..%2F..%2Fapi").status_code == 404
+
+
+def test_high_and_low_from_a_day_night_forecast():
+    urls, stop = run_panel.start(free_ports(), weather="weather.day_night")
+    try:
+        f = httpx.get(urls["panel"] + "/api/forecast", timeout=20).json()
+        assert (f["high"], f["low"], len(f["hours"])) == (47, 40, 8)
+    finally:
+        stop()
+
+
+def test_high_and_low_through_the_night():
+    code = """from datetime import date, timedelta
+from panel.main import high_low
+t = date(2026, 12, 22); n = t + timedelta(1)
+day, night = (lambda x: {"is_daytime": True, "temperature": x}), (lambda x: {"is_daytime": False, "temperature": x})
+print(high_low([(t, night(40)), (n, day(57)), (n, night(28))], t),
+      high_low([(n, night(39)), (n, day(57)), (n, night(28))], n), high_low([], t))"""
+    out = subprocess.run([sys.executable, "-c", code], cwd=run_panel.ROOT / "family_panel", capture_output=True, text=True)
+    assert out.stdout.strip() == "(None, 40) (57, 28) (None, None)", out.stderr
 
 
 def test_add_change_and_delete_events(env):

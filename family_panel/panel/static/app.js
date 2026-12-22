@@ -152,7 +152,7 @@ const houseNow = () => {  // "2026-12-22T15:21" on the house's clock
 const minutesTo = (t) => Math.round((Date.parse(t.slice(0, 16) + "Z") - Date.parse(houseNow() + "Z")) / 60000);
 const bigClock = () => { const [t, half] = clock(houseNow()).split(" "); return `<div class="clock">${t}<small>${half}</small></div>`; };
 function band() {
-  const w = S.weather, range = sky?.high != null ? `High ${degrees(sky.high)}${sky.low != null ? `, low ${degrees(sky.low)}` : ""}` : "";
+  const w = S.weather, high = sky?.high != null ? `High ${degrees(sky.high)}` : "", low = sky?.low != null ? `${high ? ", low" : "Low"} ${degrees(sky.low)}` : "", range = high + low;
   const hour = (h) => `${h % 12 || 12} ${h < 12 ? "AM" : "PM"}`;
   return `<div class="band"><div>${bigClock()}<h1>${longDay(S.today)}</h1></div>
     ${w ? `<div><div class="wx-now">${skyIcon(w.state)}<strong>${degrees(w.temp)}</strong><span>${esc(WEATHER[w.state] || w.state)}<small style="display:block">${range}</small></span></div>

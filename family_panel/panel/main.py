@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, model_validator
 from . import settings
 from .ha import HAError, HomeAssistant
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 STATIC_DIR = Path(__file__).parent / "static"
 INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
 CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
@@ -245,6 +245,14 @@ async def state():
 _forecast: dict = {"at": 0.0, "data": None}
 
 
+def high_low(halves: list[tuple[date, dict]], today: date) -> tuple:
+    """Today's high and tonight's low from a day/night forecast. By evening the day half is gone, so no high."""
+    high = next((h.get("temperature") for d, h in halves if d == today and h.get("is_daytime")), None)
+    # After midnight there are two nights dated today: the one ending now, and tonight.
+    nights = [h.get("temperature") for d, h in halves if d == today and h.get("is_daytime") is False]
+    return high, nights[-1] if nights else None
+
+
 @app.get("/api/forecast")
 async def forecast():
     """The next hours, plus today's high and low. Kept for 15 minutes; forecasts don't change faster."""
@@ -271,7 +279,10 @@ async def forecast():
     hours = [{"hour": local(h).hour, "temp": h.get("temperature"), "state": h.get("condition"),
               "rain": h.get("precipitation_probability")} for h in hourly if local(h) > now - timedelta(hours=1)][:8]
     day = next((d for d in daily if local(d).date() == now.date()), {})
-    data = {"hours": hours, "high": day.get("temperature"), "low": day.get("templow")}
+    high, low = day.get("temperature"), day.get("templow")
+    if not daily:  # some services, such as the US National Weather Service, split the day in two instead
+        high, low = high_low([(local(h).date(), h) for h in await ask("twice_daily")], now.date())
+    data = {"hours": hours, "high": high, "low": low}
     if hourly or daily:
         _forecast.update(at=time.monotonic(), data=data)
     return data

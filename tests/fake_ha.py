@@ -34,6 +34,7 @@ CALS = {
 }
 STATES = {
     "weather.home": ("cloudy", {"temperature": 34}), "input_boolean.parent_mode": ("off", {}),
+    "weather.day_night": ("cloudy", {"temperature": 34}), "input_boolean.parent_mode": ("off", {}),
     "person.alex": ("home", {}), "person.jo": ("not_home", {}),
     "input_text.parent_pin_entry": ("", {}), "input_select.bonus_kid": ("Sam", {"options": ["Sam", "Alex"]}),
     "input_number.bonus_points": ("5", {}), "input_text.bonus_reason": ("", {}),
@@ -113,6 +114,12 @@ async def service(name, eid, data):
         await put(eid, str(sum(c["status"] == "needs_action" for c in CLAIMS)))
     elif name == "weather.get_forecasts":
         now = datetime.now(TZ).replace(minute=0, second=0, microsecond=0).astimezone(ZoneInfo("UTC"))
+        if data["type"] == "twice_daily":
+            return {eid: {"forecast": [{"datetime": at(0, 6).isoformat(), "is_daytime": True, "temperature": 47},
+                                       {"datetime": at(0, 18).isoformat(), "is_daytime": False, "temperature": 40},
+                                       {"datetime": at(1, 6).isoformat(), "is_daytime": True, "temperature": 57}]}}
+        if data["type"] == "daily" and eid == "weather.day_night":
+            raise ValueError("Weather entity does not support the daily forecast type")
         if data["type"] == "daily":
             return {eid: {"forecast": [{"datetime": at(0, 12).isoformat(), "temperature": 38, "templow": 27}]}}
         return {eid: {"forecast": [{"datetime": (now + timedelta(hours=i)).isoformat(), "temperature": 34 - i, "condition":

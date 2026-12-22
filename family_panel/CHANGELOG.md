@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.1.1
+- Today shows the high and low for weather services that only give a day/night forecast.
+
 ## 0.1.0
 - First version: Today, Calendar, Chores and House.
 - Add, change and delete events on calendars kept in Home Assistant.
