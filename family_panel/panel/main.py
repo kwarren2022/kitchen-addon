@@ -25,7 +25,7 @@ from . import settings
 from .ha import HAError, HomeAssistant
 from .photos import MAX_BYTES, MOST, NotAPhoto, Photos
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 STATIC_DIR = Path(__file__).parent / "static"
 INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
 CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
@@ -694,7 +694,7 @@ async def photo(name: str, thumb: bool = False):
 
 @app.get("/api/photos")
 async def photo_list():
-    return {"rev": photos.rev, "ids": photos.ids}
+    return {"rev": photos.rev, "ids": photos.ids, "tall": sorted(photos.tall)}
 
 
 @app.post("/api/photos", status_code=201)

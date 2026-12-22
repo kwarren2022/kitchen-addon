@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+- Wide screens show two tall photos side by side.
+- Tap a photo to see it larger or delete it. Delete photos lets you pick several at once.
+
 ## 0.2.0
 - Photo slideshow: add photos from your phone under House > Photos. They show on a wall tablet when nobody is using it, with the time, weather and next event.
 - Start the slideshow by hand on any screen. Removing photos needs the grown-up PIN.

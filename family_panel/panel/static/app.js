@@ -198,7 +198,6 @@ function houseLine() {
 // ---- clock and slideshow screen -------------------------------------------------------------
 let touched = Date.now();
 const idle = $("#idle");
-idle.prepend(...[0, 1].map(() => Object.assign(new Image(), { alt: "" })));  // two, to fade between
 function drawIdle() {
   const h = +houseNow().slice(11, 13), e = loaded.soon && upcoming(onDay(loaded.soon.events, S.today));
   const night = h >= 21 || h < 6, pictures = album.ids.length > 0 && (!night || asked);
@@ -210,7 +209,7 @@ function drawIdle() {
     ${S.weather ? `<p>${degrees(S.weather.temp)} ${esc(WEATHER[S.weather.state] || S.weather.state)}</p>` : ""}${e ? `<p>${esc(e.title)} at ${clock(e.start)}</p>` : ""}</div>`;
 }
 const SLIDE = 30000;
-let album = { rev: 0, ids: [] }, queue = [], slideTimer = 0, asked = false, awake = null;
+let album = { rev: 0, ids: [], tall: [] }, queue = [], slideTimer = 0, asked = false, awake = null;
 async function loadAlbum() {
   if (S?.photos && S.photos.rev !== album.rev) {
     album = await api("GET", "api/photos");
@@ -224,17 +223,32 @@ async function nextSlide() {
   if (!queue.length) {  // every photo once, in a new order each time round
     queue = [...album.ids];
     for (let i = queue.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [queue[i], queue[j]] = [queue[j], queue[i]]; }
-    if (queue.length > 1 && queue.at(-1) === idle.dataset.photo) queue.reverse();
+    if (queue.length > 1 && idle.dataset.photo?.includes(queue.at(-1))) queue.reverse();
   }
-  const id = queue.pop(), [a, b] = idle.querySelectorAll("img"), next = a.classList.contains("show") ? b : a;
-  if (!id || id === idle.dataset.photo) return;
-  next.src = `api/photos/${id}`;
-  try { await next.decode(); } catch { return; }
-  if (idle.hidden || !slideTimer) return;
-  // Fill the screen unless that would cut off much of the photo, as with a tall photo on a wide screen.
-  const shape = next.naturalWidth / next.naturalHeight / (innerWidth / innerHeight);
-  next.style.objectFit = Math.min(shape, 1 / shape) > 0.65 ? "cover" : "contain";
-  idle.dataset.photo = id;
+  const id = queue.pop(), wide = innerWidth / innerHeight > 1.2;
+  if (!id) return;
+  const ids = [id];
+  if (wide && album.tall.includes(id)) {  // two tall photos fill a wide screen; the last odd one borrows a partner
+    const i = queue.findLastIndex((x) => album.tall.includes(x)), others = album.tall.filter((x) => x !== id);
+    if (i >= 0) ids.push(...queue.splice(i, 1));
+    else if (others.length) ids.push(others[Math.floor(Math.random() * others.length)]);
+  }
+  const key = [...ids].sort().join();
+  if (key === idle.dataset.photo) return;
+  const loads = await Promise.all(ids.map(async (x) => {
+    const img = Object.assign(new Image(), { alt: "", src: `api/photos/${x}` });
+    try { await img.decode(); return img; } catch { return null; }
+  }));
+  const imgs = loads.filter(Boolean);
+  if (!imgs.length || idle.hidden || !slideTimer) return;
+  // Fill the space unless that would cut off much of the photo, as with a lone tall photo on a wide screen.
+  for (const img of imgs) {
+    const shape = img.naturalWidth / img.naturalHeight / (innerWidth / imgs.length / innerHeight);
+    img.style.objectFit = Math.min(shape, 1 / shape) > 0.65 ? "cover" : "contain";
+  }
+  const [a, b] = idle.querySelectorAll(".slide"), next = a.classList.contains("show") ? b : a;
+  next.replaceChildren(...imgs);
+  idle.dataset.photo = key;
   next.classList.add("show");
   (next === a ? b : a).classList.remove("show");
 }
@@ -242,7 +256,7 @@ function stopSlides() {
   clearTimeout(slideTimer);
   slideTimer = 0;
   delete idle.dataset.photo;
-  for (const i of idle.querySelectorAll("img")) { i.classList.remove("show"); i.removeAttribute("src"); }
+  for (const x of idle.querySelectorAll(".slide")) { x.classList.remove("show"); x.replaceChildren(); }
 }
 async function showIdle(byHand = false) {
   asked = byHand;
@@ -250,7 +264,7 @@ async function showIdle(byHand = false) {
   await loadAlbum().catch(() => {});
   if (idle.hidden) return;
   drawIdle();
-  if (byHand) awake = await navigator.wakeLock?.request("screen").catch(() => null);
+  if (byHand && (!awake || awake.released)) awake = await navigator.wakeLock?.request("screen").catch(() => null);
 }
 function wake() {
   idle.hidden = true; asked = false;
@@ -360,12 +374,13 @@ const VIEWS = {
 
   Photos() {
     const n = album.ids.length, ready = album.rev === S.photos.rev;
+    const tools = choosing && n;
     return `<header><h1>Photos</h1><button class="btn" data-do="tab" data-tab="House">‹ House</button></header>
-      <div class="btns tools"><button class="btn go" data-do="addphotos">Add photos</button>
-        ${n ? '<button class="btn" data-do="slideshow">Start slideshow</button>' : ""}<button class="btn danger" data-do="askremove" hidden></button></div>
-      <p class="muted">${n ? `${plural(n, "photo")}. Tap the ones you want to remove.` : ready ? "No photos yet. Open this page on your phone, tap Add photos, and pick as many as you like." : "Loading…"}
-        ${S.idle_minutes ? `They show on tablets and other large screens after ${plural(S.idle_minutes, "minute")} without a touch.` : "To have them start by themselves, set the idle minutes on this app's Configuration tab."}</p>
-      <div class="tiles">${[...album.ids].reverse().map((id) => `<button data-do="pickphoto" data-id="${id}" aria-pressed="false" aria-label="Photo added ${new Date(+id.slice(0, 13)).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}"><img alt="" loading="lazy" width="240" height="240" src="api/photos/${id}?thumb=1"></button>`).join("")}</div>`;
+      ${tools ? `<div class="btns tools choosing"><button class="btn" data-do="choose">Cancel</button><button class="btn danger" data-do="askremove"></button></div><p class="muted">Tap every photo you want to delete.</p>` : `<div class="btns tools"><button class="btn go" data-do="addphotos">Add photos</button>
+        ${n ? '<button class="btn" data-do="slideshow">Start slideshow</button><button class="btn" data-do="choose">Delete photos</button>' : ""}</div>
+      <p class="muted">${n ? `${plural(n, "photo")}. Tap one to see it larger or delete it.` : ready ? "No photos yet. Open this page on your phone, tap Add photos, and pick as many as you like." : "Loading…"}
+        ${S.idle_minutes ? `They show on tablets and other large screens after ${plural(S.idle_minutes, "minute")} without a touch.` : "To have them start by themselves, set the idle minutes on this app's Configuration tab."}</p>`}
+      <div class="tiles">${[...album.ids].reverse().map((id) => `<button data-do="${tools ? "pickphoto" : "seephoto"}" data-id="${id}" aria-label="Photo added ${new Date(+id.slice(0, 13)).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}"><img alt="" loading="lazy" width="240" height="240" src="api/photos/${id}?thumb=1"></button>`).join("")}</div>`;
   },
 };
 
@@ -378,11 +393,12 @@ function mealsView() {
 
 // Which photos are picked stays out of the page's HTML, so picking one doesn't rebuild every picture.
 const picked = new Set();
+let choosing = false, doomed = [];
 function showPicked() {
   for (const i of picked) if (!album.ids.includes(i)) picked.delete(i);
-  for (const b of document.querySelectorAll(".tiles button")) b.setAttribute("aria-pressed", picked.has(b.dataset.id));
+  for (const b of document.querySelectorAll(".tiles button")) choosing && b.setAttribute("aria-pressed", picked.has(b.dataset.id));
   const b = $("[data-do=askremove]");
-  if (b) { b.hidden = !picked.size; b.textContent = `Remove ${plural(picked.size, "photo")}`; }
+  if (b) { b.disabled = !picked.size; b.textContent = picked.size ? `Delete ${plural(picked.size, "photo")}` : "Delete"; }
 }
 // Phones hold photos far larger than a wall tablet needs, so shrink them before sending. This also turns HEIC into JPEG.
 async function shrink(file) {
@@ -596,7 +612,7 @@ function goTo(path) {  // move Home Assistant itself to another sidebar page
 
 // ---- taps -------------------------------------------------------------------
 const ACT = {
-  tab: (d) => { tab = d.tab; history.replaceState(null, "", "#" + tab); scrollTo(0, 0); draw(); if (tab === "Calendar") refresh(); },
+  tab: (d) => { tab = d.tab; choosing = false; picked.clear(); history.replaceState(null, "", "#" + tab); scrollTo(0, 0); draw(); if (tab === "Calendar") refresh(); },
   close: () => sheet.close(),
   kitchen: () => goTo(S.kitchen_panel),
   event: (d) => eventSheet(shownEvents[+d.i]),
@@ -660,12 +676,19 @@ const ACT = {
   addphotos: () => { if (sending) toast("Still adding the last ones", true); else $("#pick").click(); },
   slideshow: () => showIdle(true),
   pickphoto: (d) => { if (!picked.delete(d.id)) picked.add(d.id); showPicked(); },
-  askremove: () => open(`<h1>Remove ${plural(picked.size, "photo")}?</h1><p>This takes ${picked.size === 1 ? "it" : "them"} out of the slideshow. Your phone and iCloud keep ${picked.size === 1 ? "theirs" : "their copies"}.</p>
-    <div class="btns"><button class="btn" data-do="close">Keep</button><button class="btn danger" data-do="removephotos">Remove</button></div>`, true),
+  choose: () => { choosing = !choosing; picked.clear(); draw(); },
+  seephoto: (d) => open(`<img class="see" alt="" src="api/photos/${d.id}"><p class="muted">Added ${new Date(+d.id.slice(0, 13)).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}</p>
+    <div class="btns"><button class="btn" data-do="close">Close</button><button class="btn danger" data-do="askremove" data-id="${d.id}">Delete</button></div>`),
+  askremove: (d) => {
+    doomed = d.id ? [d.id] : [...picked];
+    const one = doomed.length === 1;
+    open(`<h1>Delete ${one ? "this photo" : plural(doomed.length, "photo")}?</h1><p>${one ? "It comes" : "They come"} off the dashboard for everyone. Your phone and iCloud aren't touched.${S.parent ? "" : " You'll need the grown-up PIN."}</p>
+      <div class="btns"><button class="btn" data-do="close">Keep</button><button class="btn danger" data-do="removephotos">Delete</button></div>`, true);
+  },
   removephotos: () => {
     const go = async () => {
-      const out = await attempt(() => api("POST", "api/photos/remove", { ids: [...picked] }));
-      if (out) { picked.clear(); sheet.close(); toast(`Removed ${plural(out.removed, "photo")}`); refresh(false); }
+      const out = await attempt(() => api("POST", "api/photos/remove", { ids: doomed }));
+      if (out) { choosing = false; picked.clear(); sheet.close(); toast(`Deleted ${plural(out.removed, "photo")}`); draw(); refresh(false); }
     };
     return S.parent ? go() : pinSheet(go);
   },

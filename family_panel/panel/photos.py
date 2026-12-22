@@ -23,7 +23,16 @@ class NotAPhoto(ValueError):
 class Photos:
     def __init__(self):
         self.ids = sorted(p.stem for p in FOLDER.glob("*.jpg") if NAME.fullmatch(p.stem))
+        self.tall = {i for i in self.ids if self._is_tall(FOLDER / f"{i}.jpg")}
         self.rev = int(time.time() * 1000)
+
+    @staticmethod
+    def _is_tall(path: Path) -> bool:
+        try:
+            with Image.open(path) as img:  # reads only the start of the file
+                return img.height > img.width * 1.1
+        except (OSError, ValueError):
+            return False
 
     def path(self, photo_id: str, tile: bool = False) -> Path | None:
         if photo_id not in self.ids:
@@ -56,6 +65,8 @@ class Photos:
                 f.unlink(missing_ok=True)
             raise
         self.ids = sorted([*self.ids, photo_id])
+        if img.height > img.width * 1.1:
+            self.tall.add(photo_id)
         self.rev += 1
         return True
 
@@ -65,5 +76,6 @@ class Photos:
             for kind in ("jpg", "webp"):
                 (FOLDER / f"{i}.{kind}").unlink(missing_ok=True)
         self.ids = [i for i in self.ids if i not in ids]
+        self.tall -= ids
         self.rev += 1
         return len(gone)

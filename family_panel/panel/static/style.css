@@ -158,8 +158,9 @@ header { display: flex; align-items: center; gap: 12px; min-height: 46px; margin
 }
 #idle p { margin: 0 0 8px; }
 #idle .date { margin-top: 28px; }
-#idle img { position: absolute; inset: 0; width: 100%; height: 100%; background: #000; opacity: 0; transition: opacity 1.4s ease-out; }
-#idle img.show { opacity: 1; }
+#idle .slide { position: absolute; inset: 0; display: flex; gap: 6px; background: #000; opacity: 0; transition: opacity 1.4s ease-out; }
+#idle .slide.show { opacity: 1; }
+#idle .slide img { flex: 1; min-width: 0; width: 0; height: 100%; object-position: 50% 35%; }
 #idle.photos { background: #000; color: #fff; place-content: end start; text-align: left; padding: 40px 48px; font-size: 22px; }
 #idle.photos::after { content: ""; position: absolute; inset: 35% 0 0; background: linear-gradient(#0000, #0009 45%, #000c); }
 #idle.photos .info { position: relative; z-index: 1; }
@@ -175,6 +176,9 @@ header { display: flex; align-items: center; gap: 12px; min-height: 46px; margin
 .gap:first-child { margin-top: 0; }
 .tools { margin: 0 0 12px; }
 .tools .btn { flex: none; }
+.tools.choosing { position: sticky; top: 0; z-index: 2; margin: 0 0 12px; padding: 8px 0; background: var(--paper); }
+.btn:disabled { opacity: .5; }
+.see { display: block; width: 100%; max-height: 62vh; object-fit: contain; border-radius: 14px; margin-bottom: 12px; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 6px; }
 .tiles button { position: relative; padding: 0; border-radius: 8px; overflow: hidden; background: var(--surface); aspect-ratio: 1; }
 .tiles img { display: block; width: 100%; height: 100%; object-fit: cover; }

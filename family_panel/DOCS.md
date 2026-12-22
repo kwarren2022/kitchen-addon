@@ -54,7 +54,8 @@ are included in Home Assistant backups. Photos show on tablets and other large s
 without a touch, and any touch brings the panel back. From 9 PM to 6 AM a dim clock shows instead. **Start slideshow**
 shows them right away on any screen. Set the tablet itself to stay awake.
 
-To remove photos, tap them on the Photos page and choose **Remove**. It needs the grown-up PIN.
+To delete one, tap it on the Photos page and choose **Delete**. For several, choose **Delete photos** and tap each one.
+Deleting needs the grown-up PIN, and never touches the copies on your phone or in iCloud.
 
 ## Meals
 

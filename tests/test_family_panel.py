@@ -236,6 +236,7 @@ def test_slideshow_photos(env):
     assert env.post("/api/photos", content=bytes(26 * 1024 * 1024)).status_code == 413
 
     red, blue = env.get("/api/photos").json()["ids"]
+    assert env.get("/api/photos").json()["tall"] == [red]  # tall once turned the right way up
     r = env.get(f"/api/photos/{red}")
     assert Image.open(io.BytesIO(r.content)).size == (1365, 2048) and b"SecretCam" not in r.content
     assert not Image.open(io.BytesIO(r.content)).getexif() and "immutable" in r.headers["cache-control"]
@@ -248,6 +249,7 @@ def test_slideshow_photos(env):
     unlock(env)
     assert wait(lambda: env.get("/api/state").json()["parent"])
     assert env.post("/api/photos/remove", json={"ids": [red, "nope"]}).json() == {"removed": 1}
+    assert env.get("/api/photos").json()["tall"] == []
     assert env.get("/api/photos").json()["ids"] == [blue] and env.get(f"/api/photos/{red}").status_code == 404
     assert env.get("/api/state").json()["photos"]["count"] == 1
 
@@ -256,13 +258,13 @@ def test_slideshow_photos_survive_a_restart(tmp_path):
     code = """import io
 from PIL import Image
 from panel import photos
-out = io.BytesIO(); Image.new("RGB", (40, 30)).save(out, "PNG")
+out = io.BytesIO(); Image.new("RGB", (30, 40)).save(out, "PNG")
 a = photos.Photos(); a.add(out.getvalue())
 (photos.FOLDER / "1234567890123-0123456789abcdef.part").write_bytes(b"half")
-print(photos.Photos().ids == a.ids, len(a.ids))"""
+print(photos.Photos().ids == a.ids, len(a.ids), photos.Photos().tall == set(a.ids))"""
     out = subprocess.run([sys.executable, "-c", code], cwd=run_panel.ROOT / "family_panel", capture_output=True, text=True,
                          env={**__import__("os").environ, "DATA_DIR": str(tmp_path)})
-    assert out.stdout.strip() == "True 1", out.stderr
+    assert out.stdout.strip() == "True 1 True", out.stderr
 
 
 def test_pin_guessing_is_slowed(env):
