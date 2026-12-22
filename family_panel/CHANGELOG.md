@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2
+- Opens faster: small copies of meal photos, and files are kept between visits.
+- Lighter on phones and wall tablets: a light or sensor changing no longer reloads every calendar and meal.
+
 ## 0.1.1
 - Today shows the high and low for weather services that only give a day/night forecast.
 

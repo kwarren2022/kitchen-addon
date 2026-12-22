@@ -207,6 +207,12 @@ async def seen():
     return out
 
 
+@app.post("/_put")
+async def put_state(body: dict):
+    eid = body.pop("id")
+    await put(eid, body.pop("state", None), **body)
+
+
 @app.post("/_drop")
 async def drop():
     for sock, _ in list(clients):

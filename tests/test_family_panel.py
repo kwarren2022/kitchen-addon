@@ -28,7 +28,7 @@ def free_ports():
 def env():
     urls, stop = run_panel.start(free_ports())
     with httpx.Client(base_url=urls["panel"], timeout=20) as c:
-        c.ha = urls["ha"]
+        c.ha, c.kitchen = urls["ha"], urls["kitchen"]
         c.calls = lambda: httpx.get(urls["ha"] + "/_calls").json()
         yield c
     stop()
@@ -162,6 +162,55 @@ def test_chores_and_grown_up_lock(env):
     env.put(dishes, json={"on": False}).raise_for_status()
     env.post("/api/parent/lock").raise_for_status()
     assert wait(lambda: not env.get("/api/state").json()["parent"])
+
+
+def test_screens_hear_only_about_what_they_show(env):
+    import asyncio
+    import json
+
+    import websockets
+
+    async def listen():
+        async with websockets.connect(str(env.base_url).replace("http", "ws") + "/ws") as sock:
+            async def heard(wait_for=1.0):
+                out = []
+                try:
+                    while True:
+                        out.append(json.loads(await asyncio.wait_for(sock.recv(), wait_for))["all"])
+                except asyncio.TimeoutError:
+                    return out
+            await sock.recv()  # the current revision
+            await heard()
+            post = lambda path, body: asyncio.to_thread(httpx.post, env.ha + path, json=body)  # noqa: E731
+            await post("/_put", {"id": "media_player.kitchen", "media_position": 93})
+            assert await heard() == []       # not on the panel, so nobody re-fetches
+            await post("/_put", {"id": "switch.night", "state": "on"})
+            assert await heard() == [False]  # only the live states
+            await post("/_put", {"id": "calendar.sam", "message": "New"})
+            assert await heard() == [True]   # calendars too
+    asyncio.run(listen())
+
+
+def test_photos_are_small_in_lists_and_files_are_kept(env):
+    import io
+
+    from PIL import Image
+    big = io.BytesIO()
+    Image.effect_noise((1320, 740), 60).convert("RGB").save(big, "JPEG", quality=90)
+    recipe = env.get("/api/meals").json()["recipes"][0]["id"]
+    kitchen = env.kitchen
+    name = httpx.post(f"{kitchen}/api/recipes/{recipe}/photo", files={"file": ("a.jpg", big.getvalue(), "image/jpeg")}).raise_for_status().json()["image"]
+    full, small = env.get(f"/api/meals/photo/{name}"), env.get(f"/api/meals/photo/{name}?thumb=1")
+    assert full.content == big.getvalue()
+    assert small.headers["content-type"] == "image/webp" and len(small.content) < len(full.content) / 20
+    assert Image.open(io.BytesIO(small.content)).size == (168, 168)
+    assert env.get(f"/api/meals/photo/{name}?thumb=1").content == small.content
+    assert "max-age" in small.headers["cache-control"]
+
+    page = env.get("/")
+    assert page.headers["cache-control"] == "no-cache" and "__VERSION__" not in page.text
+    for path in ("static/app.js", "static/style.css", "static/fonts/atkinson-next-latin.woff2"):
+        assert path in page.text and "immutable" in env.get("/" + path).headers["cache-control"]
 
 
 def test_pin_guessing_is_slowed(env):

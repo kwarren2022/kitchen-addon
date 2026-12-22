@@ -73,29 +73,41 @@ async function loadEvents(slot, start, end) {
   if (slot === "month" && start !== monthStart()) return;  // moved on to another month meanwhile
   loaded[slot] = { key: start, ...out };
 }
-let busy = false, again = false;
-async function refresh() {
-  if (busy) { again = true; return; }
+// Everything, or only the live states (all = false), which is much quicker and covers most changes.
+let busy = false, again = "", newest = 0;
+async function refresh(all = true) {
+  if (busy) { again = all || again === "all" ? "all" : "state"; return; }
   busy = true;
+  const extras = () => [
+    api("GET", "api/meals").then((m) => { meals = m; mealsError = ""; }, (e) => { mealsError = e.message; }),
+    api("GET", "api/forecast").then((f) => { sky = f; }, () => {}),
+  ];
   try {
+    const early = all ? extras() : [];  // these don't need to wait for the state
     S = await api("GET", "api/state");
     online = true;
     if (!month) { day = S.today; month = day.slice(0, 7); }
     draw();
+    if (!all && loaded.soon?.key !== S.today) { all = true; early.push(...extras()); }  // a new day
     const start = monthStart();
-    await Promise.all([
-      loadEvents("soon", S.today, addDays(S.today, 8)).catch((e) => { loaded.soon ??= { events: [], problems: [], error: e.message }; }),
+    if (all) await Promise.all([
+      ...early,
+      loadEvents("soon", S.today, addDays(S.today, 8)).catch((e) => { loaded.soon ??= { key: S.today, events: [], problems: [], error: e.message }; }),
       tab === "Calendar" ? loadEvents("month", start, addDays(start, 42)).catch((e) => toast(e.message)) : 0,
-      api("GET", "api/meals").then((m) => { meals = m; mealsError = ""; }, (e) => { mealsError = e.message; }),
-      api("GET", "api/forecast").then((f) => { sky = f; }, () => {}),
     ]);
   } catch { online = false; }
   busy = false;
   draw();
-  if (again) { again = false; refresh(); }
+  const next = again || (online && newest > S.rev ? "state" : "");
+  again = "";
+  if (next) refresh(next === "all");
 }
-let soonTimer;
-const refreshSoon = () => { clearTimeout(soonTimer); soonTimer = setTimeout(refresh, 200); };
+let soonTimer, soonAll = false;
+const refreshSoon = (all = false) => {
+  soonAll ||= all;
+  clearTimeout(soonTimer);
+  soonTimer = setTimeout(() => { const a = soonAll; soonAll = false; refresh(a); }, 200);
+};
 
 function connect() {
   const url = new URL("ws", location.href);
@@ -103,7 +115,15 @@ function connect() {
   url.hash = "";
   const sock = new WebSocket(url);
   const ping = setInterval(() => sock.readyState === 1 && sock.send("ping"), 25000);
-  sock.onmessage = (m) => { if (!S || JSON.parse(m.data).rev !== S.rev) refreshSoon(); };
+  let first = true;
+  sock.onmessage = (m) => {
+    const { rev, all } = JSON.parse(m.data);
+    newest = rev;
+    // The first message after a dropped connection may stand for changes of any kind.
+    if (!S) { if (!busy) refreshSoon(true); }
+    else if (all || rev !== S.rev) refreshSoon(all || first);
+    first = false;
+  };
   sock.onclose = () => { clearInterval(ping); setTimeout(connect, 4000); };
 }
 
@@ -287,7 +307,7 @@ const VIEWS = {
 
 function mealsView() {
   if (!meals) return `<p class="muted">${esc(mealsError || "Loading…")}</p>`;
-  const rows = meals.recipes.map((r) => `<button class="row" data-do="meal" data-id="${r.id}">${r.image ? `<img class="photo" alt="" src="api/meals/photo/${encodeURIComponent(r.image)}">` : ""}<b class="grow">${esc(r.title)}</b><small>${time(r)}</small></button>`).join("");
+  const rows = meals.recipes.map((r) => `<button class="row" data-do="meal" data-id="${r.id}">${r.image ? `<img class="photo" alt="" width="56" height="56" src="api/meals/photo/${encodeURIComponent(r.image)}?thumb=1">` : ""}<b class="grow">${esc(r.title)}</b><small>${time(r)}</small></button>`).join("");
   return `${mealsError ? `<p class="warn">${esc(mealsError)}</p>` : ""}${rows || '<p class="muted">Nothing picked yet. Tap Want to cook on a recipe in Kitchen List.</p>'}
     <${S.kitchen_panel ? 'button data-do="kitchen"' : "div"} class="row"><span class="grow"><b>${esc(meals.list_name)}</b><small>${meals.to_buy ? `${meals.to_buy} to buy: ${esc(meals.some.join(", "))}${meals.to_buy > meals.some.length ? "…" : ""}` : "Nothing to buy"}</small></span>${S.kitchen_panel ? "<b>Open ›</b>" : ""}</${S.kitchen_panel ? "button" : "div"}>`;
 }

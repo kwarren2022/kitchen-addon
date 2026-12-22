@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 import os
 import re
@@ -17,12 +18,13 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from PIL import Image, ImageOps
 from pydantic import BaseModel, Field, model_validator
 
 from . import settings
 from .ha import HAError, HomeAssistant
 
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 STATIC_DIR = Path(__file__).parent / "static"
 INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
 CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
@@ -43,18 +45,19 @@ TOKEN = os.environ.get("SUPERVISOR_TOKEN", "")
 
 
 # ---- live updates -----------------------------------------------------------------
-# Any change to something on the panel bumps a revision and tells every open screen to re-fetch.
+# A change you could see on the panel bumps a revision and tells every open screen to re-fetch. Most only
+# need /api/state; "all" means calendars or meals changed too, which take far longer to fetch.
 
 class Hub:
     def __init__(self):
         self.rev = int(time.time() * 1000)
         self.sockets: set[WebSocket] = set()
 
-    async def changed(self):
+    async def changed(self, everything: bool = False):
         self.rev += 1
         for sock in list(self.sockets):
             try:
-                await asyncio.wait_for(sock.send_json({"rev": self.rev}), 5)
+                await asyncio.wait_for(sock.send_json({"rev": self.rev, "all": everything}), 5)
             except Exception:
                 self.sockets.discard(sock)
 
@@ -75,8 +78,16 @@ WATCHED = {PARENT_MODE, opts["weather"], opts["climate"], opts["internet"], opts
 
 
 async def ha_changed(entities: set[str]) -> None:
-    if not entities or any(on_panel(e) for e in entities):
+    global _shown
+    if not entities:  # lost Home Assistant
+        _shown = None
         await hub.changed()
+    elif any(on_panel(e) for e in entities):
+        # Phones and speakers report many details the panel doesn't show, such as GPS and song position.
+        calendars = any(e in CALENDARS for e in entities)
+        before, _shown = _shown, visible()
+        if calendars or _shown != before:
+            await hub.changed(everything=calendars)
     if opts["chore_automation"] in entities and KIDS:
         task = asyncio.create_task(_reload_points())  # not awaited: the answer arrives on this same socket
         _tasks.add(task)
@@ -84,12 +95,19 @@ async def ha_changed(entities: set[str]) -> None:
 
 
 _tasks: set[asyncio.Task] = set()
+_shown: tuple | None = None  # what the screens were last told about
+
+
+def visible() -> tuple:
+    return snapshot(), ha.state(opts["reward_claims"])
 
 
 async def _reload_points() -> None:
+    global _shown
     before = ha.chore_points
     await ha.load_chore_points(opts["chore_automation"])
     if ha.chore_points != before:
+        _shown = visible()
         await hub.changed()
 
 
@@ -121,7 +139,11 @@ def _from_ingress(client) -> bool:
 async def ingress_only(request: Request, call_next):
     if not _from_ingress(request.client) and request.url.path != "/healthz":
         return JSONResponse({"detail": "Open Family Panel from the Home Assistant sidebar."}, 403)
-    return await call_next(request)
+    resp = await call_next(request)
+    if request.url.path.startswith("/static/") and resp.status_code in (200, 304):
+        # The page asks for each version by a new address. The font has none: rename the file if it changes.
+        resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    return resp
 
 
 @app.exception_handler(HAError)
@@ -138,7 +160,8 @@ def fail(message: str, status: int = 400) -> HTTPException:
 @app.get("/", response_class=HTMLResponse)
 async def index():
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    return HTMLResponse(html.replace("__VERSION__", VERSION), headers={"Cache-Control": "no-cache"})
+    stamp = max(int((STATIC_DIR / f).stat().st_mtime) for f in ("app.js", "style.css"))
+    return HTMLResponse(html.replace("__VERSION__", f"{VERSION}-{stamp}"), headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/healthz")
@@ -221,9 +244,14 @@ async def state():
                       for i in out[opts["reward_claims"]]["items"]]
         except (HAError, KeyError, TypeError) as exc:
             log.warning("Couldn't read the rewards to hand out: %s", exc)
+    return {"rev": hub.rev, "claims": claims, **snapshot()}
+
+
+def snapshot() -> dict:
+    """Everything on the panel that comes from Home Assistant's live states."""
     w = opts["weather"]
     return {
-        "rev": hub.rev, "version": VERSION, "connected": ha.connected, "today": today().isoformat(),
+        "version": VERSION, "connected": ha.connected, "today": today().isoformat(),
         "time_zone": ha.config.get("time_zone"), "idle_minutes": opts["idle_minutes"],
         "home": [{"name": c["name"], "state": ha.state(c["person"])} for c in opts["calendars"] if c.get("person")],
         "configured": bool(CALENDARS or KIDS or opts["climate"] or opts["lights"]),
@@ -231,7 +259,7 @@ async def state():
         "calendars": [{"id": e, "name": c["name"], "color": c["color"], "missing": e not in ha.states,
                        "features": ha.attr(e, "supported_features") or 0} for e, c in CALENDARS.items()],
         "parent": parent_unlocked(), "kids": [kid_out(k) for k in KIDS.values()],
-        "rewards": opts["rewards"], "claims": claims,
+        "rewards": opts["rewards"],
         "climate": climate_out(), "internet": ha.state(opts["internet"]) if opts["internet"] else None,
         "temperatures": [{**device(t), "unit": ha.attr(t["entity"], "unit_of_measurement") or ""}
                          for t in opts["temperatures"]],
@@ -390,7 +418,7 @@ async def add_event(body: EventIn):
         need(cal, CAN_CREATE, "adding")
     for cal in wanted:
         await ha.command({"type": "calendar/event/create", "entity_id": cal, "event": body.for_ha()})
-    await hub.changed()
+    await hub.changed(everything=True)
     return {"ok": True}
 
 
@@ -412,7 +440,7 @@ async def edit_event(body: EventEdit):
             await ha.command({"type": "calendar/event/create", "entity_id": cal, "event": event})
     for cal in old.keys() - set(wanted):
         await ha.command({"type": "calendar/event/delete", "entity_id": cal, "uid": old[cal].uid})
-    await hub.changed()
+    await hub.changed(everything=True)
     return {"ok": True}
 
 
@@ -432,7 +460,7 @@ async def delete_event(body: EventDelete):
             if body.scope == "future":
                 msg["recurrence_range"] = "THISANDFUTURE"
         await ha.command(msg)
-    await hub.changed()
+    await hub.changed(everything=True)
     return {"ok": True}
 
 
@@ -618,16 +646,42 @@ async def meals():
 async def cooked(recipe_id: int, request: Request):
     who = {h: request.headers[h] for h in ("X-Remote-User-Display-Name", "X-Remote-User-Name") if h in request.headers}
     await ask_kitchen("PUT", f"/api/recipes/{recipe_id}/planned", json={"planned": False}, headers=who)
-    await hub.changed()
+    await hub.changed(everything=True)
     return {"ok": True}
 
 
+THUMB = 168  # shown at 56, so sharp on phones too
+_thumbs: dict[str, bytes] = {}
+
+
+def make_thumb(data: bytes) -> bytes:
+    img = Image.open(io.BytesIO(data))
+    img.draft("RGB", (THUMB * 2, THUMB * 2))  # lets big JPEGs open at a smaller size
+    img = ImageOps.fit(ImageOps.exif_transpose(img).convert("RGB"), (THUMB, THUMB))
+    out = io.BytesIO()
+    img.save(out, "WEBP", quality=80)
+    return out.getvalue()
+
+
 @app.get("/api/meals/photo/{name}")
-async def photo(name: str):
+async def photo(name: str, thumb: bool = False):
     if not re.fullmatch(r"[\w-][\w.-]*", name):
         raise fail("No such photo.", 404)
+    cache = {"Cache-Control": "public, max-age=604800"}
+    if thumb and name in _thumbs:
+        return Response(_thumbs[name], media_type="image/webp", headers=cache)
     resp = await ask_kitchen("GET", f"/images/{name}")
     kind = resp.headers.get("content-type", "")
     if not kind.startswith("image/"):
         raise fail("No such photo.", 404)
-    return Response(resp.content, media_type=kind, headers={"Cache-Control": "public, max-age=604800"})
+    if thumb:
+        try:
+            small = await asyncio.to_thread(make_thumb, resp.content)
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:  # a kind Pillow can't open: send it as it is
+            log.info("No small copy of %s: %s", name, exc)
+        else:
+            while len(_thumbs) >= 100:
+                _thumbs.pop(next(iter(_thumbs)))
+            _thumbs[name] = small
+            return Response(small, media_type="image/webp", headers=cache)
+    return Response(resp.content, media_type=kind, headers=cache)
