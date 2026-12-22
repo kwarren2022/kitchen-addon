@@ -1,0 +1,54 @@
+# Family Panel
+
+Calendar, chores, meals and house controls on one screen. Open **Family** in the sidebar.
+
+## Set it up
+
+Everything is on this app's **Configuration** tab. Use **⋮ → Edit in YAML** to paste it in one go:
+
+```yaml
+weather: weather.home
+climate: climate.thermostat
+idle_minutes: 10       # big clock on a wall tablet when idle; 0 = off
+calendars:
+  - entity: calendar.sam
+    name: Sam
+    color: "#6B5FC4"
+    person: person.sam   # optional: shows who is home
+kids:
+  - id: sam          # as in input_boolean.chore_sam_bed
+    name: Sam
+rewards:
+  - name: Ice cream run
+    stars: 25
+temperatures:
+  - entity: sensor.playroom_temperature
+    name: Playroom
+lights:
+  - entity: switch.porch
+    name: Porch
+speakers:
+  - entity: media_player.kitchen
+    name: Kitchen
+```
+
+Save, then restart the app.
+
+## Calendars kept in Home Assistant
+
+**Settings → Devices & services → Add integration → Local Calendar** makes a calendar that lives on your
+Home Assistant box. It needs no Google sign-in, and is part of Home Assistant backups. To bring an existing
+calendar over, choose to upload an iCalendar (.ics) file when you add it.
+
+Events on Local Calendars can be added, changed and deleted from the panel. Repeating events can be added and
+deleted, but not changed. Google calendars still show, and can be added to if Home Assistant has write access.
+Local Calendars don't appear in the iPhone Calendar app; use the Family screen in the Home Assistant app instead.
+
+## Meals
+
+Tap **Want to cook** on a recipe in Kitchen List and it shows here. **Cooked it** takes it off both.
+
+## Chores
+
+The panel uses the chore toggles, stars, PIN and scripts already in Home Assistant. Kids can tick chores. Unticking
+one, spending stars and giving bonus stars need the grown-up PIN.

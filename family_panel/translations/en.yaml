@@ -1,0 +1,37 @@
+configuration:
+  weather:
+    name: Weather
+    description: A weather entity, such as weather.home.
+  climate:
+    name: Thermostat
+    description: A climate entity, such as climate.thermostat.
+  internet:
+    name: Internet status
+    description: A binary sensor that is on while the internet works.
+  reward_claims:
+    name: Rewards to hand out
+    description: The to-do list that redeemed rewards go on.
+  chore_automation:
+    name: Chore automation
+    description: The automation that holds the chore_points values. The panel reads each chore's stars from it.
+  kitchen_list_url:
+    name: Kitchen List address
+    description: Leave empty. Only needed when Kitchen List was installed from somewhere else.
+  idle_minutes:
+    name: Clock screen after (minutes)
+    description: On tablets and other large screens, show a big clock when nobody has touched the panel for this long. 0 turns it off.
+  calendars:
+    name: Calendars
+    description: One per person. Calendars with the same name share a color and a button. Color is optional, such as "#6B5FC4". Person is optional, such as person.sam, and shows who is home.
+  kids:
+    name: Kids
+    description: The id is the name used in the chore entities, such as sam in input_boolean.chore_sam_bed.
+  rewards:
+    name: Rewards
+    description: What stars can buy.
+  temperatures:
+    name: Temperatures
+  lights:
+    name: Lights and switches
+  speakers:
+    name: Speakers

@@ -1,0 +1,622 @@
+"""Family Panel: calendar, chores, meals and house controls on one screen, served through Home Assistant ingress."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+import time
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Literal
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+import httpx
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, model_validator
+
+from . import settings
+from .ha import HAError, HomeAssistant
+
+VERSION = "0.1.0"
+STATIC_DIR = Path(__file__).parent / "static"
+INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
+CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
+PARENT_MODE = "input_boolean.parent_mode"
+
+logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+                    format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+log = logging.getLogger("family")
+
+opts = settings.load()
+KITCHEN_URL = settings.kitchen_list_url(opts)
+KITCHEN_HOST = urlsplit(KITCHEN_URL).hostname or ""
+KITCHEN_PANEL = "/" + KITCHEN_HOST.replace("-", "_") if KITCHEN_HOST.endswith("-kitchen-list") else ""
+CALENDARS = {c["entity"]: c for c in opts["calendars"]}
+KIDS = {k["id"]: k for k in opts["kids"]}
+TOKEN = os.environ.get("SUPERVISOR_TOKEN", "")
+
+
+# ---- live updates -----------------------------------------------------------------
+# Any change to something on the panel bumps a revision and tells every open screen to re-fetch.
+
+class Hub:
+    def __init__(self):
+        self.rev = int(time.time() * 1000)
+        self.sockets: set[WebSocket] = set()
+
+    async def changed(self):
+        self.rev += 1
+        for sock in list(self.sockets):
+            try:
+                await asyncio.wait_for(sock.send_json({"rev": self.rev}), 5)
+            except Exception:
+                self.sockets.discard(sock)
+
+
+hub = Hub()
+
+
+def on_panel(entity_id: str) -> bool:
+    if entity_id in WATCHED or entity_id in CALENDARS:
+        return True
+    return any(entity_id.startswith(f"input_boolean.chore_{k}_") or
+               entity_id in (f"input_number.{k}_stars", f"input_number.{k}_streak") for k in KIDS)
+
+
+WATCHED = {PARENT_MODE, opts["weather"], opts["climate"], opts["internet"], opts["reward_claims"],
+           *(c.get("person") or "" for c in opts["calendars"]),
+           *(x["entity"] for group in ("temperatures", "lights", "speakers") for x in opts[group])} - {""}
+
+
+async def ha_changed(entities: set[str]) -> None:
+    if not entities or any(on_panel(e) for e in entities):
+        await hub.changed()
+    if opts["chore_automation"] in entities and KIDS:
+        task = asyncio.create_task(_reload_points())  # not awaited: the answer arrives on this same socket
+        _tasks.add(task)
+        task.add_done_callback(_tasks.discard)
+
+
+_tasks: set[asyncio.Task] = set()
+
+
+async def _reload_points() -> None:
+    before = ha.chore_points
+    await ha.load_chore_points(opts["chore_automation"])
+    if ha.chore_points != before:
+        await hub.changed()
+
+
+ha = HomeAssistant(os.environ.get("HA_API_URL", "http://supervisor/core/api"),
+                   os.environ.get("HA_WS_URL", "ws://supervisor/core/websocket"), TOKEN, ha_changed)
+kitchen = httpx.AsyncClient(base_url=KITCHEN_URL, timeout=8)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    task = asyncio.create_task(ha.run())
+    log.info("Meals come from %s", KITCHEN_URL or "nowhere: Kitchen List wasn't found")
+    yield
+    task.cancel()
+
+
+app = FastAPI(title="Family Panel", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+def _from_ingress(client) -> bool:
+    """This app can control the house, so only people signed in to Home Assistant may reach it."""
+    if os.environ.get("ALLOW_DIRECT") == "1":  # tests and running on a PC
+        return True
+    return client is not None and client.host == INGRESS_IP
+
+
+@app.middleware("http")
+async def ingress_only(request: Request, call_next):
+    if not _from_ingress(request.client) and request.url.path != "/healthz":
+        return JSONResponse({"detail": "Open Family Panel from the Home Assistant sidebar."}, 403)
+    return await call_next(request)
+
+
+@app.exception_handler(HAError)
+async def _ha_error(_req, exc: HAError):
+    return JSONResponse({"detail": str(exc)}, 502)
+
+
+def fail(message: str, status: int = 400) -> HTTPException:
+    return HTTPException(status, message)
+
+
+# ---- pages ------------------------------------------------------------------------
+
+@app.get("/", response_class=HTMLResponse)
+async def index():
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    return HTMLResponse(html.replace("__VERSION__", VERSION), headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/healthz")
+async def healthz():
+    return {"ok": True, "version": VERSION, "home_assistant": ha.connected}
+
+
+@app.websocket("/ws")
+async def ws(socket: WebSocket):
+    if not _from_ingress(socket.client):
+        await socket.close(1008)
+        return
+    await socket.accept()
+    hub.sockets.add(socket)
+    try:
+        await socket.send_json({"rev": hub.rev})
+        while True:
+            await socket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        hub.sockets.discard(socket)
+
+
+@app.get("/api/rev")
+async def rev():
+    return {"rev": hub.rev}
+
+
+# ---- the whole panel except calendar events and meals -------------------------------
+
+def today() -> date:
+    try:
+        return datetime.now(ZoneInfo(ha.config["time_zone"])).date()
+    except (KeyError, ValueError, OSError):
+        return date.today()
+
+
+def parent_unlocked() -> bool:
+    return ha.state(PARENT_MODE) == "on"
+
+
+def device(item: dict) -> dict:
+    eid = item["entity"]
+    return {"id": eid, "name": item["name"], "state": ha.state(eid)}
+
+
+def kid_out(kid: dict) -> dict:
+    prefix = f"input_boolean.chore_{kid['id']}_"
+    chores = []
+    for eid in ha.states:
+        if eid.startswith(prefix):
+            name = ha.attr(eid, "friendly_name") or eid.removeprefix(prefix).replace("_", " ")
+            chores.append({"id": eid, "name": re.sub(rf"^{re.escape(kid['name'])}\s*[-:–—]\s*", "", name, flags=re.I),
+                           "points": ha.chore_points.get(eid), "done": ha.state(eid) == "on"})
+    order = list(ha.chore_points)
+    chores.sort(key=lambda c: (order.index(c["id"]) if c["id"] in order else len(order), c["name"]))
+    return {**kid, "stars": int(ha.number(f"input_number.{kid['id']}_stars") or 0),
+            "streak": int(ha.number(f"input_number.{kid['id']}_streak") or 0), "chores": chores}
+
+
+def climate_out() -> dict | None:
+    eid = opts["climate"]
+    if not eid:
+        return None
+    a = lambda n, d=None: ha.attr(eid, n, d)  # noqa: E731
+    return {"mode": ha.state(eid), "modes": a("hvac_modes", []), "action": a("hvac_action"),
+            "current": a("current_temperature"), "target": a("temperature"),
+            "low": a("target_temp_low"), "high": a("target_temp_high"),
+            "min": a("min_temp"), "max": a("max_temp"), "step": a("target_temp_step") or 1}
+
+
+@app.get("/api/state")
+async def state():
+    claims = []
+    if parent_unlocked() and opts["reward_claims"] and ha.number(opts["reward_claims"]):
+        try:
+            out = await ha.call("todo.get_items", opts["reward_claims"], {"status": ["needs_action"]}, response=True)
+            claims = [{"uid": i["uid"], "name": i["summary"], "note": i.get("description") or ""}
+                      for i in out[opts["reward_claims"]]["items"]]
+        except (HAError, KeyError, TypeError) as exc:
+            log.warning("Couldn't read the rewards to hand out: %s", exc)
+    w = opts["weather"]
+    return {
+        "rev": hub.rev, "version": VERSION, "connected": ha.connected, "today": today().isoformat(),
+        "time_zone": ha.config.get("time_zone"), "idle_minutes": opts["idle_minutes"],
+        "home": [{"name": c["name"], "state": ha.state(c["person"])} for c in opts["calendars"] if c.get("person")],
+        "configured": bool(CALENDARS or KIDS or opts["climate"] or opts["lights"]),
+        "weather": {"state": ha.state(w), "temp": ha.attr(w, "temperature")} if w and ha.state(w) else None,
+        "calendars": [{"id": e, "name": c["name"], "color": c["color"], "missing": e not in ha.states,
+                       "features": ha.attr(e, "supported_features") or 0} for e, c in CALENDARS.items()],
+        "parent": parent_unlocked(), "kids": [kid_out(k) for k in KIDS.values()],
+        "rewards": opts["rewards"], "claims": claims,
+        "climate": climate_out(), "internet": ha.state(opts["internet"]) if opts["internet"] else None,
+        "temperatures": [{**device(t), "unit": ha.attr(t["entity"], "unit_of_measurement") or ""}
+                         for t in opts["temperatures"]],
+        "lights": [device(x) for x in opts["lights"]],
+        "speakers": [{**device(s), "title": ha.attr(s["entity"], "media_title"),
+                      "volume": ha.attr(s["entity"], "volume_level")} for s in opts["speakers"]],
+        "kitchen_panel": KITCHEN_PANEL,
+    }
+
+
+_forecast: dict = {"at": 0.0, "data": None}
+
+
+@app.get("/api/forecast")
+async def forecast():
+    """The next hours, plus today's high and low. Kept for 15 minutes; forecasts don't change faster."""
+    w = opts["weather"]
+    if not w or ha.state(w) is None:
+        return {"hours": [], "high": None, "low": None}
+    if _forecast["data"] and time.monotonic() - _forecast["at"] < 900:
+        return _forecast["data"]
+    tz = ZoneInfo(ha.config.get("time_zone") or "UTC")
+
+    async def ask(kind: str) -> list[dict]:
+        try:
+            out = await ha.call("weather.get_forecasts", w, {"type": kind}, response=True)
+            return out[w]["forecast"] or []
+        except (HAError, KeyError, TypeError) as exc:  # not every weather service has both kinds
+            log.info("No %s forecast: %s", kind, exc)
+            return []
+
+    def local(entry: dict) -> datetime:
+        return datetime.fromisoformat(entry["datetime"]).astimezone(tz)
+
+    hourly, daily = await asyncio.gather(ask("hourly"), ask("daily"))
+    now = datetime.now(tz)
+    hours = [{"hour": local(h).hour, "temp": h.get("temperature"), "state": h.get("condition"),
+              "rain": h.get("precipitation_probability")} for h in hourly if local(h) > now - timedelta(hours=1)][:8]
+    day = next((d for d in daily if local(d).date() == now.date()), {})
+    data = {"hours": hours, "high": day.get("temperature"), "low": day.get("templow")}
+    if hourly or daily:
+        _forecast.update(at=time.monotonic(), data=data)
+    return data
+
+
+# ---- calendar ---------------------------------------------------------------------
+
+def merge_events(found: list[tuple[str, dict]]) -> list[dict]:
+    """The same event on several people's calendars becomes one row that names everyone."""
+    rows: dict[tuple, dict] = {}
+    for eid, e in found:
+        start = e["start"].get("dateTime") or e["start"].get("date")
+        end = e["end"].get("dateTime") or e["end"].get("date")
+        title = (e.get("summary") or "").strip() or "(No title)"
+        row = rows.setdefault((title.lower(), start, end), {
+            "title": title, "start": start, "end": end, "all_day": "dateTime" not in e["start"],
+            "location": e.get("location") or "", "notes": e.get("description") or "", "people": [], "copies": []})
+        name = CALENDARS[eid]["name"]
+        if name not in row["people"]:
+            row["people"].append(name)
+        row["copies"].append({"calendar": eid, "uid": e.get("uid"), "recurrence_id": e.get("recurrence_id"),
+                              "repeats": bool(e.get("rrule") or e.get("recurrence_id"))})
+    # All-day events first within a day, then by time.
+    return sorted(rows.values(), key=lambda r: (r["start"][:10], not r["all_day"], r["start"], r["title"].lower()))
+
+
+@app.get("/api/events")
+async def events(start: date, end: date):
+    if not timedelta(0) < end - start <= timedelta(days=100):
+        raise fail("Pick a range of up to 100 days.")
+    tz = ZoneInfo(ha.config.get("time_zone") or "UTC")
+    span = [datetime(d.year, d.month, d.day, tzinfo=tz).isoformat() for d in (start, end)]
+    here = [e for e in CALENDARS if ha.state(e) is not None]
+    results = await asyncio.gather(*(ha.calendar_events(e, *span) for e in here), return_exceptions=True)
+    found, problems = [], [CALENDARS[e]["name"] for e in CALENDARS if e not in here]
+    for eid, result in zip(here, results):
+        if isinstance(result, Exception):
+            log.warning("%s: %s", eid, result)
+            problems.append(CALENDARS[eid]["name"])
+        else:
+            found += [(eid, e) for e in result]
+    return {"events": merge_events(found), "problems": list(dict.fromkeys(problems))}
+
+
+class EventIn(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    calendars: list[str] = Field(min_length=1, max_length=20)  # one per person it's for
+    day: date
+    last_day: date | None = None             # all-day events only; the last day it covers
+    start: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")  # None = all day
+    end: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    location: str = Field(default="", max_length=300)
+    notes: str = Field(default="", max_length=2000)
+    repeat: Literal["", "DAILY", "WEEKLY", "MONTHLY", "YEARLY"] = ""
+
+    @model_validator(mode="after")
+    def _check(self):
+        self.title = self.title.strip()
+        if not self.title:
+            raise ValueError("Give the event a name.")
+        if self.last_day and self.last_day < self.day:
+            raise ValueError("The event ends before it starts.")
+        return self
+
+    def for_ha(self) -> dict:
+        out = {"summary": self.title, "location": self.location.strip(), "description": self.notes.strip()}
+        if self.start is None:
+            out["dtstart"] = self.day.isoformat()
+            out["dtend"] = ((self.last_day or self.day) + timedelta(days=1)).isoformat()  # HA's end day is exclusive
+        else:
+            begin = datetime.fromisoformat(f"{self.day}T{self.start}")
+            finish = datetime.fromisoformat(f"{self.day}T{self.end}") if self.end else begin + timedelta(hours=1)
+            if finish <= begin:
+                finish += timedelta(days=1)  # 10 PM to 1 AM runs past midnight
+            out["dtstart"], out["dtend"] = begin.isoformat(), finish.isoformat()  # HA reads these as house time
+        if self.repeat:
+            out["rrule"] = f"FREQ={self.repeat}"
+        return out
+
+
+class EventRef(BaseModel):
+    calendar: str
+    uid: str = Field(min_length=1)
+    recurrence_id: str | None = None
+
+
+class EventEdit(BaseModel):
+    copies: list[EventRef] = Field(min_length=1, max_length=20)
+    event: EventIn
+
+
+def need(calendar: str, feature: int, verb: str) -> dict:
+    cal = CALENDARS.get(calendar)
+    if not cal:
+        raise fail("That calendar isn't on this panel.", 404)
+    if not (ha.attr(calendar, "supported_features") or 0) & feature:
+        raise fail(f"{cal['name']}'s calendar doesn't allow {verb} events from here.")
+    return cal
+
+
+@app.post("/api/events", status_code=201)
+async def add_event(body: EventIn):
+    wanted = list(dict.fromkeys(body.calendars))
+    for cal in wanted:
+        need(cal, CAN_CREATE, "adding")
+    for cal in wanted:
+        await ha.command({"type": "calendar/event/create", "entity_id": cal, "event": body.for_ha()})
+    await hub.changed()
+    return {"ok": True}
+
+
+@app.post("/api/events/edit")
+async def edit_event(body: EventEdit):
+    if any(ref.recurrence_id for ref in body.copies):
+        raise fail("Repeating events can be deleted here, but not changed.")
+    old, wanted = {ref.calendar: ref for ref in body.copies}, list(dict.fromkeys(body.event.calendars))
+    # Check everything first, then add before removing, so a failure part way never loses the event.
+    for cal in wanted:
+        need(cal, CAN_UPDATE if cal in old else CAN_CREATE, "changing" if cal in old else "adding")
+    for cal in old.keys() - set(wanted):
+        need(cal, CAN_DELETE, "removing")
+    event = body.event.for_ha()
+    for cal in wanted:
+        if cal in old:
+            await ha.command({"type": "calendar/event/update", "entity_id": cal, "uid": old[cal].uid, "event": event})
+        else:
+            await ha.command({"type": "calendar/event/create", "entity_id": cal, "event": event})
+    for cal in old.keys() - set(wanted):
+        await ha.command({"type": "calendar/event/delete", "entity_id": cal, "uid": old[cal].uid})
+    await hub.changed()
+    return {"ok": True}
+
+
+class EventDelete(BaseModel):
+    copies: list[EventRef] = Field(min_length=1, max_length=20)
+    scope: Literal["one", "future", "all"] = "all"
+
+
+@app.post("/api/events/delete")
+async def delete_event(body: EventDelete):
+    for ref in body.copies:
+        need(ref.calendar, CAN_DELETE, "removing")
+    for ref in body.copies:
+        msg = {"type": "calendar/event/delete", "entity_id": ref.calendar, "uid": ref.uid}
+        if ref.recurrence_id and body.scope != "all":
+            msg["recurrence_id"] = ref.recurrence_id
+            if body.scope == "future":
+                msg["recurrence_range"] = "THISANDFUTURE"
+        await ha.command(msg)
+    await hub.changed()
+    return {"ok": True}
+
+
+# ---- chores and rewards -------------------------------------------------------------
+
+class On(BaseModel):
+    on: bool
+
+
+@app.put("/api/chores/{entity_id}")
+async def set_chore(entity_id: str, body: On):
+    if entity_id not in ha.states or not any(entity_id.startswith(f"input_boolean.chore_{k}_") for k in KIDS):
+        raise fail("That chore no longer exists.", 404)
+    if not body.on and not parent_unlocked():
+        raise fail("A grown-up needs to unlock this first.", 403)
+    await ha.call("input_boolean.turn_on" if body.on else "input_boolean.turn_off", entity_id)
+    return {"ok": True}
+
+
+class Pin(BaseModel):
+    pin: str = Field(pattern=r"^\d{1,8}$")
+
+
+_pin_lock = asyncio.Lock()
+_pin_fails: list[float] = []
+
+
+@app.post("/api/parent/unlock")
+async def unlock(body: Pin):
+    """Home Assistant's own script checks the PIN; this app never knows what it is."""
+    async with _pin_lock:
+        now = time.monotonic()
+        _pin_fails[:] = [t for t in _pin_fails if now - t < 60]
+        if len(_pin_fails) >= 5:
+            raise fail("Too many wrong PINs. Wait a minute and try again.", 429)
+        await ha.call("input_text.set_value", "input_text.parent_pin_entry", {"value": body.pin})
+        await ha.call("script.turn_on", "script.unlock_parent_mode")  # turn_on returns at once; the script waits 2 min
+        for _ in range(20):
+            if parent_unlocked():
+                _pin_fails.clear()
+                return {"ok": True}
+            await asyncio.sleep(0.1)
+        _pin_fails.append(now)
+        raise fail("That PIN didn't work.", 403)
+
+
+@app.post("/api/parent/lock")
+async def lock():
+    await ha.call("script.turn_on", "script.lock_parent_mode")
+    return {"ok": True}
+
+
+def grown_up() -> None:
+    if not parent_unlocked():
+        raise fail("A grown-up needs to unlock this first.", 403)
+
+
+class Redeem(BaseModel):
+    kid: str
+    reward: int = Field(ge=0)
+
+
+@app.post("/api/rewards/redeem")
+async def redeem(body: Redeem):
+    grown_up()
+    if body.kid not in KIDS or body.reward >= len(opts["rewards"]):
+        raise fail("That reward no longer exists.", 404)
+    reward = opts["rewards"][body.reward]
+    if (ha.number(f"input_number.{body.kid}_stars") or 0) < reward["stars"]:
+        raise fail("Not enough stars yet.")
+    await ha.call("script.redeem_reward", data={"kid": body.kid, "reward": reward["name"], "cost": reward["stars"]})
+    return {"ok": True}
+
+
+class Claim(BaseModel):
+    uid: str = Field(min_length=1)
+
+
+@app.post("/api/rewards/handed-out")
+async def handed_out(body: Claim):
+    grown_up()
+    await ha.call("todo.update_item", opts["reward_claims"], {"item": body.uid, "status": "completed"})
+    return {"ok": True}
+
+
+class Bonus(BaseModel):
+    kid: str
+    stars: int = Field(ge=1, le=100)
+    reason: str = Field(default="", max_length=100)
+
+
+@app.post("/api/rewards/bonus")
+async def bonus(body: Bonus):
+    grown_up()
+    kid = KIDS.get(body.kid)
+    choices = ha.attr("input_select.bonus_kid", "options") or []
+    choice = next((c for c in choices if kid and c.lower() in (kid["id"].lower(), kid["name"].lower())), None)
+    if choice is None:
+        raise fail("Home Assistant's bonus list doesn't have that kid.", 404)
+    await ha.call("input_select.select_option", "input_select.bonus_kid", {"option": choice})
+    await ha.call("input_number.set_value", "input_number.bonus_points", {"value": body.stars})
+    await ha.call("input_text.set_value", "input_text.bonus_reason", {"value": body.reason.strip()})
+    await ha.call("script.award_bonus_from_form")
+    return {"ok": True}
+
+
+# ---- house ------------------------------------------------------------------------
+
+@app.put("/api/lights/{entity_id}")
+async def set_light(entity_id: str, body: On):
+    if entity_id not in {x["entity"] for x in opts["lights"]}:
+        raise fail("That light isn't on this panel.", 404)
+    await ha.call("homeassistant.turn_on" if body.on else "homeassistant.turn_off", entity_id)
+    return {"ok": True}
+
+
+class SpeakerIn(BaseModel):
+    action: Literal["play_pause", "volume"]
+    volume: float | None = Field(default=None, ge=0, le=1)
+
+
+@app.put("/api/speakers/{entity_id}")
+async def set_speaker(entity_id: str, body: SpeakerIn):
+    if entity_id not in {x["entity"] for x in opts["speakers"]}:
+        raise fail("That speaker isn't on this panel.", 404)
+    if body.action == "play_pause":
+        await ha.call("media_player.media_play_pause", entity_id)
+    elif body.volume is not None:
+        await ha.call("media_player.volume_set", entity_id, {"volume_level": body.volume})
+    return {"ok": True}
+
+
+class ClimateIn(BaseModel):
+    temperature: float | None = None
+    mode: str | None = None
+
+
+@app.put("/api/climate")
+async def set_climate(body: ClimateIn):
+    eid = opts["climate"]
+    if not eid:
+        raise fail("No thermostat is set up.", 404)
+    if body.mode is not None:
+        if body.mode not in (ha.attr(eid, "hvac_modes") or []):
+            raise fail("The thermostat doesn't have that mode.")
+        await ha.call("climate.set_hvac_mode", eid, {"hvac_mode": body.mode})
+    if body.temperature is not None:
+        low, high = ha.attr(eid, "min_temp") or 45, ha.attr(eid, "max_temp") or 95
+        if not low <= body.temperature <= high:
+            raise fail(f"Pick a temperature from {low:g} to {high:g}.")
+        await ha.call("climate.set_temperature", eid, {"temperature": body.temperature})
+    return {"ok": True}
+
+
+# ---- meals, from Kitchen List -------------------------------------------------------
+
+async def ask_kitchen(method: str, path: str, **kw) -> httpx.Response:
+    if not KITCHEN_URL:
+        raise fail("Kitchen List isn't set up on this panel.", 503)
+    try:
+        resp = await kitchen.request(method, path, **kw)
+    except httpx.HTTPError as exc:
+        log.warning("Kitchen List: %s", type(exc).__name__)
+        raise fail("Kitchen List isn't answering. Check that it's running.", 503) from exc
+    if resp.status_code >= 400:
+        raise fail("Kitchen List couldn't do that.", 404 if resp.status_code == 404 else 502)
+    return resp
+
+
+@app.get("/api/meals")
+async def meals():
+    planned, home = await asyncio.gather(ask_kitchen("GET", "/api/planned"), ask_kitchen("GET", "/api/state"))
+    home = home.json()
+    fields = ("id", "title", "description", "image", "servings", "prep_time", "cook_time", "total_time",
+              "ingredients", "instructions", "notes")
+    return {"recipes": [{f: r.get(f) for f in fields} for r in planned.json()["recipes"]],
+            "list_name": next((l["name"] for l in home["lists"] if l["id"] == home["list_id"]), "Groceries"),
+            "to_buy": sum(not i["checked"] for i in home["items"]),
+            "some": [i["name"] for i in home["items"] if not i["checked"]][:4]}
+
+
+@app.post("/api/meals/{recipe_id}/cooked")
+async def cooked(recipe_id: int, request: Request):
+    who = {h: request.headers[h] for h in ("X-Remote-User-Display-Name", "X-Remote-User-Name") if h in request.headers}
+    await ask_kitchen("PUT", f"/api/recipes/{recipe_id}/planned", json={"planned": False}, headers=who)
+    await hub.changed()
+    return {"ok": True}
+
+
+@app.get("/api/meals/photo/{name}")
+async def photo(name: str):
+    if not re.fullmatch(r"[\w-][\w.-]*", name):
+        raise fail("No such photo.", 404)
+    resp = await ask_kitchen("GET", f"/images/{name}")
+    kind = resp.headers.get("content-type", "")
+    if not kind.startswith("image/"):
+        raise fail("No such photo.", 404)
+    return Response(resp.content, media_type=kind, headers={"Cache-Control": "public, max-age=604800"})

@@ -1,0 +1,206 @@
+"""A stand-in Home Assistant for tests and for trying Family Panel on a PC. Speaks the same websocket and
+REST messages as the real one, for the parts the panel uses. All names are made up."""
+import uuid
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+
+TZ = ZoneInfo("America/New_York")
+PIN = "2468"
+TODAY = datetime.now(TZ).date()
+app = FastAPI()
+clients: list = []
+calls: list = []
+
+
+def at(days, h, m=0):
+    return datetime(*(TODAY + timedelta(days)).timetuple()[:3], h, m, tzinfo=TZ)
+
+
+def event(title, start, end, **kw):
+    return {"uid": uuid.uuid4().hex, "summary": title, "start": start, "end": end, "rrule": None, "recurrence_id": None,
+            "description": "", "location": "", **kw}
+
+
+CALS = {
+    "calendar.sam": [event("Dinner with Grandma", at(0, 18, 30), at(0, 20)), event("Piano lesson", at(0, 23, 40), at(0, 23, 58), location="Music school"),
+                     event("Camp", TODAY + timedelta(3), TODAY + timedelta(6))],
+    "calendar.alex": [event("Dinner with Grandma", at(0, 18, 30), at(0, 20)), event("Dentist", at(1, 9), at(1, 10))],
+    "calendar.rex": [event("Vet <b>visit</b>", at(2, 10, 15), at(2, 11))],
+    "calendar.house": [event("Trash Day", TODAY + timedelta(d), TODAY + timedelta(d + 1), uid="trash", rrule="FREQ=WEEKLY",
+                             recurrence_id=(TODAY + timedelta(d)).strftime("%Y%m%d")) for d in (4, 11, 18)],
+    "calendar.google": [event("Work trip", at(5, 8), at(5, 17))],
+}
+STATES = {
+    "weather.home": ("cloudy", {"temperature": 34}), "input_boolean.parent_mode": ("off", {}),
+    "person.alex": ("home", {}), "person.jo": ("not_home", {}),
+    "input_text.parent_pin_entry": ("", {}), "input_select.bonus_kid": ("Sam", {"options": ["Sam", "Alex"]}),
+    "input_number.bonus_points": ("5", {}), "input_text.bonus_reason": ("", {}),
+    "input_number.sam_stars": ("18.0", {}), "input_number.sam_streak": ("3.0", {}),
+    "input_number.alex_stars": ("11.0", {}), "input_number.alex_streak": ("1.0", {}),
+    "input_boolean.chore_sam_dishwasher": ("on", {"friendly_name": "Sam - Load the dishwasher"}),
+    "input_boolean.chore_sam_bed": ("off", {"friendly_name": "Sam - Make your bed"}),
+    "input_boolean.chore_alex_recycling": ("off", {"friendly_name": "Alex - Take out recycling"}),
+    "input_boolean.chore_alex_backpack": ("off", {"friendly_name": "Alex - Backpack by the door"}),
+    "automation.chore_points_ledger": ("on", {}), "todo.reward_claims": ("1", {}),
+    "climate.thermostat": ("heat", {"hvac_modes": ["heat", "cool", "heat_cool", "fan_only", "off"], "hvac_action": "heating",
+                                    "current_temperature": 67, "temperature": 68, "min_temp": 45, "max_temp": 95}),
+    "sensor.playroom": ("68.18", {"unit_of_measurement": "°F"}), "sensor.attic": ("unavailable", {}),
+    "switch.gazebo": ("on", {}), "switch.night": ("off", {}), "switch.secret": ("off", {}),
+    "media_player.kitchen": ("playing", {"media_title": "Holiday mix", "volume_level": 0.4}), "media_player.yard": ("off", {}),
+    "binary_sensor.internet": ("on", {}),
+    **{c: ("off", {"supported_features": 3 if c == "calendar.google" else 7}) for c in CALS},
+}
+STATES["calendar.google"] = ("off", {"supported_features": 0})
+CLAIMS = [{"uid": "c1", "summary": "Alex — Ice cream run", "status": "needs_action", "description": "Redeemed for 25 stars."}]
+POINTS = {"input_boolean.chore_sam_dishwasher": 5, "input_boolean.chore_sam_bed": 2,
+          "input_boolean.chore_alex_recycling": 5, "input_boolean.chore_alex_backpack": 2}
+
+OPTIONS = {
+    "climate": "climate.thermostat", "internet": "binary_sensor.internet", "idle_minutes": 0,
+    "calendars": [{"entity": "calendar.sam", "name": "Sam"}, {"entity": "calendar.alex", "name": "Alex", "person": "person.alex"},
+                  {"entity": "calendar.rex", "name": "Pets"}, {"entity": "calendar.house", "name": "Home", "color": "#4A5058"},
+                  {"entity": "calendar.google", "name": "Jo", "person": "person.jo"}, {"entity": "calendar.gone", "name": "Kim"}],
+    "kids": [{"id": "sam", "name": "Sam"}, {"id": "alex", "name": "Alex"}],
+    "rewards": [{"name": "30 min extra screen time", "stars": 15}, {"name": "Pick tonight's movie", "stars": 20}],
+    "temperatures": [{"entity": "sensor.playroom", "name": "Playroom"}, {"entity": "sensor.attic", "name": "Attic"}],
+    "lights": [{"entity": "switch.gazebo", "name": "Gazebo lights"}, {"entity": "switch.night", "name": "Night light"}],
+    "speakers": [{"entity": "media_player.kitchen", "name": "Kitchen display"}, {"entity": "media_player.yard", "name": "Backyard"}],
+}
+
+
+async def put(eid, state=None, **attrs):
+    old, a = STATES[eid]
+    STATES[eid] = (old if state is None else state, {**a, **attrs})
+    diff = {"+": {**({"s": state} if state is not None else {}), **({"a": attrs} if attrs else {})}}
+    for sock, sub in list(clients):
+        await sock.send_json({"id": sub, "type": "event", "event": {"c": {eid: diff}}})
+
+
+async def service(name, eid, data):
+    if name == "script.turn_on" and eid == "script.unlock_parent_mode":
+        if STATES["input_text.parent_pin_entry"][0] == PIN:
+            await put("input_boolean.parent_mode", "on")
+        await put("input_text.parent_pin_entry", "")
+    elif name == "script.turn_on" and eid == "script.lock_parent_mode":
+        await put("input_boolean.parent_mode", "off")
+    elif name.endswith((".turn_on", ".turn_off")):
+        state = name.rsplit("_", 1)[1]
+        await put(eid, state)
+        if ".chore_" in eid:
+            kid = f"input_number.{eid.split('_')[2]}_stars"
+            await put(kid, str(float(STATES[kid][0]) + POINTS[eid] * (1 if state == "on" else -1)))
+    elif name.endswith(".set_value"):
+        await put(eid, str(data["value"]))
+    elif name == "input_select.select_option":
+        await put(eid, data["option"])
+    elif name == "script.redeem_reward":
+        kid = f"input_number.{data['kid']}_stars"
+        await put(kid, str(float(STATES[kid][0]) - data["cost"]))
+    elif name == "climate.set_temperature":
+        await put(eid, temperature=data["temperature"])
+    elif name == "climate.set_hvac_mode":
+        await put(eid, data["hvac_mode"])
+    elif name == "media_player.media_play_pause":
+        await put(eid, "paused" if STATES[eid][0] == "playing" else "playing")
+    elif name == "media_player.volume_set":
+        await put(eid, volume_level=data["volume_level"])
+    elif name == "todo.get_items":
+        return {eid: {"items": [c for c in CLAIMS if c["status"] in data["status"]]}}
+    elif name == "todo.update_item":
+        next(c for c in CLAIMS if c["uid"] == data["item"])["status"] = data["status"]
+        await put(eid, str(sum(c["status"] == "needs_action" for c in CLAIMS)))
+    elif name == "weather.get_forecasts":
+        now = datetime.now(TZ).replace(minute=0, second=0, microsecond=0).astimezone(ZoneInfo("UTC"))
+        if data["type"] == "daily":
+            return {eid: {"forecast": [{"datetime": at(0, 12).isoformat(), "temperature": 38, "templow": 27}]}}
+        return {eid: {"forecast": [{"datetime": (now + timedelta(hours=i)).isoformat(), "temperature": 34 - i, "condition":
+                ["cloudy", "rainy", "snowy", "clear-night"][i % 4], "precipitation_probability": i * 10} for i in range(12)]}}
+
+
+def parse(v):
+    d = date.fromisoformat(v) if len(v) == 10 else datetime.fromisoformat(v)
+    return d.replace(tzinfo=TZ) if isinstance(d, datetime) and d.tzinfo is None else d
+
+
+def calendar_command(m):
+    cal, kind = CALS[m["entity_id"]], m["type"].rsplit("/", 1)[1]
+    if kind == "delete":
+        rid = m.get("recurrence_id")
+        gone = [e for e in cal if e["uid"] == m["uid"] and (not rid or e["recurrence_id"] == rid or
+                m.get("recurrence_range") == "THISANDFUTURE" and e["recurrence_id"] > rid)]
+        cal[:] = [e for e in cal if e not in gone]
+        return
+    e = m["event"]
+    assert set(e) <= {"summary", "description", "location", "dtstart", "dtend", "rrule"}
+    start, end = parse(e["dtstart"]), parse(e["dtend"])
+    assert end > start and type(start) is type(end)
+    new = event(e["summary"], start, end, description=e["description"], location=e["location"], rrule=e.get("rrule"))
+    if kind == "update":
+        i = next(i for i, x in enumerate(cal) if x["uid"] == m["uid"])
+        new["uid"], cal[i] = m["uid"], new
+    else:
+        cal.append(new)
+
+
+@app.websocket("/api/websocket")
+async def ws(sock: WebSocket):
+    await sock.accept()
+    await sock.send_json({"type": "auth_required"})
+    if (await sock.receive_json())["access_token"] != "test-token":
+        await sock.send_json({"type": "auth_invalid"})
+        return await sock.close()
+    await sock.send_json({"type": "auth_ok"})
+    mine = None
+    try:
+        while True:
+            m = await sock.receive_json()
+            result, error = None, None
+            try:
+                if m["type"] == "get_config":
+                    result = {"time_zone": str(TZ)}
+                elif m["type"] == "subscribe_entities":
+                    mine = (sock, m["id"])
+                    clients.append(mine)
+                elif m["type"] == "automation/config":
+                    result = {"config": {"actions": [{"variables": {"chore_points": POINTS}}]}}
+                elif m["type"] == "call_service":
+                    eid = (m.get("target") or {}).get("entity_id")
+                    calls.append([f"{m['domain']}.{m['service']}", eid, m["service_data"]])
+                    result = {"response": await service(calls[-1][0], eid, m["service_data"])}
+                else:
+                    calls.append([m["type"], m["entity_id"], {k: v for k, v in m.items() if k not in ("id", "type", "entity_id")}])
+                    calendar_command(m)
+            except Exception as exc:
+                error = {"code": "failed", "message": f"{type(exc).__name__}: {exc}"}
+            await sock.send_json({"id": m["id"], "type": "result", "success": not error, "result": result, "error": error})
+            if m["type"] == "subscribe_entities":
+                await sock.send_json({"id": m["id"], "type": "event", "event": {"a": {k: {"s": s, "a": a} for k, (s, a) in STATES.items()}}})
+    except WebSocketDisconnect:
+        pass
+    finally:
+        if mine in clients:
+            clients.remove(mine)
+
+
+@app.get("/api/calendars/{eid}")
+async def calendar(eid: str, start: datetime, end: datetime):
+    def aware(v):
+        return v if isinstance(v, datetime) else datetime(v.year, v.month, v.day, tzinfo=TZ)
+
+    def out(v):
+        return {"dateTime": v.isoformat()} if isinstance(v, datetime) else {"date": v.isoformat()}
+    return [{**e, "start": out(e["start"]), "end": out(e["end"])} for e in CALS[eid] if aware(e["start"]) < end and aware(e["end"]) > start]
+
+
+@app.get("/_calls")
+async def seen():
+    out, calls[:] = list(calls), []
+    return out
+
+
+@app.post("/_drop")
+async def drop():
+    for sock, _ in list(clients):
+        await sock.close()

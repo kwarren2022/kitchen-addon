@@ -62,15 +62,23 @@ Kitchen List will offer **Update**. To rebuild without changing the version, ope
 
 New versions show up as an **Update** button on the add-on.
 
+## Family Panel
+
+This repository also has **Family Panel**: calendar, chores, meals from Kitchen List and house controls on one
+screen. It installs and updates the same way as Kitchen List. See [its guide](family_panel/DOCS.md) for setup.
+
 ## Running the tests (on a PC)
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\pip install -r kitchen_list\requirements.txt pytest httpx
+.\.venv\Scripts\pip install -r kitchen_list\requirements.txt -r family_panel\requirements.txt pytest httpx
 .\.venv\Scripts\python -m pytest tests
 ```
 
-To try the app on your PC without Home Assistant:
+To try Family Panel with a pretend Home Assistant, run `.\.venv\Scripts\python tests\run_panel.py` and open
+http://localhost:8099 (the PIN is 2468).
+
+To try Kitchen List on your PC without Home Assistant:
 
 ```powershell
 cd kitchen_list

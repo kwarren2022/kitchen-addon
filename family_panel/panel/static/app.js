@@ -1,0 +1,542 @@
+"use strict";
+// Family Panel. Plain JavaScript, no build step. Every address is relative, because Home Assistant
+// serves the app under a changing path.
+
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+
+const TABS = {
+  Today: "M4 11l8-7 8 7v9H4zM10 20v-6h4v6",
+  Calendar: "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4",
+  Chores: "M12 3l2.7 5.8 6.3.7-4.7 4.3 1.3 6.2L12 16.9 6.4 20l1.3-6.2L3 9.5l6.3-.7z",
+  House: "M9 14V5a3 3 0 016 0v9a5 5 0 11-6 0zM12 9v8",
+};
+const WEATHER = {
+  "clear-night": "Clear", cloudy: "Cloudy", exceptional: "Severe", fog: "Fog", hail: "Hail", lightning: "Lightning",
+  "lightning-rainy": "Thunderstorms", partlycloudy: "Partly cloudy", pouring: "Heavy rain", rainy: "Rain",
+  snowy: "Snow", "snowy-rainy": "Sleet", sunny: "Sunny", windy: "Windy", "windy-variant": "Windy",
+};
+const REPEATS = { "": "Doesn't repeat", DAILY: "Every day", WEEKLY: "Every week", MONTHLY: "Every month", YEARLY: "Every year" };
+
+let S = null;                       // /api/state
+let meals = null, mealsError = "", sky = null;
+let tab = TABS[location.hash.slice(1)] ? location.hash.slice(1) : "Today";
+let month = "", day = "";           // "2026-12", "2026-12-22"
+let hidden = new Set(JSON.parse(localStorage.getItem("fp-hidden") || "[]"));
+const loaded = { soon: null, month: null };  // {key, events, problems}
+let online = true, wantedTemp = null, tempTimer = 0;
+
+// ---- dates: plain "YYYY-MM-DD" text in house time, so a phone in another time zone shows the same thing
+const D = (iso) => new Date(iso.slice(0, 10) + "T00:00:00Z");
+const iso = (d) => d.toISOString().slice(0, 10);
+const addDays = (s, n) => { const d = D(s); d.setUTCDate(d.getUTCDate() + n); return iso(d); };
+const addMonths = (m, n) => { const d = D(m + "-01"); d.setUTCMonth(d.getUTCMonth() + n); return iso(d).slice(0, 7); };
+const fmt = (s, o) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", ...o }).format(D(s));
+const longDay = (s) => fmt(s, { weekday: "long", month: "long", day: "numeric" });
+const dayName = (s) => s === S.today ? "Today" : s === addDays(S.today, 1) ? "Tomorrow" : longDay(s);
+const clock = (t) => { const [h, m] = t.slice(11, 16).split(":"); return `${h % 12 || 12}:${m} ${h < 12 ? "AM" : "PM"}`; };
+const lastDay = (e) => e.all_day || e.end.slice(11, 16) === "00:00" && e.end.slice(0, 10) > e.start.slice(0, 10)
+  ? addDays(e.end, -1) : e.end.slice(0, 10);
+const onDay = (events, d) => (events || []).filter((e) => e.start.slice(0, 10) <= d && lastDay(e) >= d
+  && e.people.some((p) => !hidden.has(p)));
+const when = (e) => {
+  const from = e.start.slice(0, 10), to = lastDay(e), short = (s) => fmt(s, { month: "short", day: "numeric" });
+  if (e.all_day) return from === to ? "All day" : `${short(from)} to ${short(to)}`;
+  return from === to ? `${clock(e.start)} to ${clock(e.end)}` : `${short(from)} ${clock(e.start)} to ${short(to)} ${clock(e.end)}`;
+};
+
+// ---- server -----------------------------------------------------------------
+async function api(method, path, body) {
+  let r;
+  try {
+    r = await fetch(path, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body && JSON.stringify(body) });
+  } catch { throw new Error("Can't reach Home Assistant. Check your connection."); }
+  const out = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const d = out.detail;
+    throw new Error(typeof d === "string" ? d : Array.isArray(d) ? d.map((x) => x.msg.replace(/^Value error, /, "")).join(" ") : `Something went wrong (${r.status}).`);
+  }
+  return out;
+}
+let toastTimer;
+function toast(text) {
+  $("#toast").textContent = text;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $("#toast").textContent = ""; }, 4500);
+}
+const attempt = async (fn) => { try { return await fn() ?? true; } catch (e) { toast(e.message); return null; } };
+
+const monthStart = () => addDays(month + "-01", -D(month + "-01").getUTCDay());
+async function loadEvents(slot, start, end) {
+  const out = await api("GET", `api/events?start=${start}&end=${end}`);
+  if (slot === "month" && start !== monthStart()) return;  // moved on to another month meanwhile
+  loaded[slot] = { key: start, ...out };
+}
+let busy = false, again = false;
+async function refresh() {
+  if (busy) { again = true; return; }
+  busy = true;
+  try {
+    S = await api("GET", "api/state");
+    online = true;
+    if (!month) { day = S.today; month = day.slice(0, 7); }
+    draw();
+    const start = monthStart();
+    await Promise.all([
+      loadEvents("soon", S.today, addDays(S.today, 8)).catch((e) => { loaded.soon ??= { events: [], problems: [], error: e.message }; }),
+      tab === "Calendar" ? loadEvents("month", start, addDays(start, 42)).catch((e) => toast(e.message)) : 0,
+      api("GET", "api/meals").then((m) => { meals = m; mealsError = ""; }, (e) => { mealsError = e.message; }),
+      api("GET", "api/forecast").then((f) => { sky = f; }, () => {}),
+    ]);
+  } catch { online = false; }
+  busy = false;
+  draw();
+  if (again) { again = false; refresh(); }
+}
+let soonTimer;
+const refreshSoon = () => { clearTimeout(soonTimer); soonTimer = setTimeout(refresh, 200); };
+
+function connect() {
+  const url = new URL("ws", location.href);
+  url.protocol = url.protocol.replace("http", "ws");
+  url.hash = "";
+  const sock = new WebSocket(url);
+  const ping = setInterval(() => sock.readyState === 1 && sock.send("ping"), 25000);
+  sock.onmessage = (m) => { if (!S || JSON.parse(m.data).rev !== S.rev) refreshSoon(); };
+  sock.onclose = () => { clearInterval(ping); setTimeout(connect, 4000); };
+}
+
+// ---- pieces -----------------------------------------------------------------
+const people = () => [...new Map(S.calendars.map((c) => [c.name, c])).values()];
+const colorOf = (name) => (S.calendars.find((c) => c.name === name) || S.kids.find((k) => k.name === name) || {}).color || "#4A5058";
+function initials(name) {
+  const clash = people().some((p) => p.name !== name && p.name[0].toLowerCase() === name[0].toLowerCase());
+  return name[0].toUpperCase() + (clash ? name.slice(1, 2) : "");
+}
+const dot = (name) => `<span class="dot" style="--c:${esc(colorOf(name))}" aria-hidden="true">${esc(initials(name))}</span>`;
+let shownEvents = [];
+const eventRow = (e) => `<button class="row" data-do="event" data-i="${shownEvents.push(e) - 1}">
+  <span class="grow"><b>${esc(e.title)}</b><small>${esc(when(e))} · ${esc(e.people.join(", "))}</small></span>
+  <span class="dots">${e.people.slice(0, 4).map(dot).join("")}</span></button>`;
+const problems = (slot) => slot?.error ? `<p class="warn">Couldn't load the calendars. ${esc(slot.error)}</p>`
+  : slot?.problems.length ? `<p class="warn">Not showing right now: ${esc(slot.problems.join(", "))}. Home Assistant can't read ${slot.problems.length > 1 ? "those calendars" : "that calendar"}.</p>` : "";
+const progress = (k) => {
+  const total = k.chores.reduce((n, c) => n + (c.points ?? 1), 0);
+  return { total, done: k.chores.reduce((n, c) => n + (c.done ? c.points ?? 1 : 0), 0), points: k.chores.some((c) => c.points != null) };
+};
+const kidHead = (k) => { const p = progress(k); return `<span class="kid">${dot(k.name)}<span class="grow">${esc(k.name)}</span><span class="pts">${k.stars} ★</span></span>
+  <span class="bar" style="--c:${esc(k.color)};display:block"><i style="width:${p.total ? p.done / p.total * 100 : 0}%"></i></span>`; };
+const time = (r) => { const m = r.total_time || (r.prep_time || 0) + (r.cook_time || 0); return m ? (m >= 60 ? `${Math.floor(m / 60)} hr ${m % 60 ? m % 60 + " min" : ""}` : `${m} min`) : ""; };
+const degrees = (n) => n == null ? "–" : `${Math.round(n)}°`;
+
+// ---- today's top band --------------------------------------------------------
+const SKY = {  // simple line icons, drawn for this app
+  sun: "M12 8a4 4 0 100 8 4 4 0 000-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6L19 19M5 19l1.4-1.4M17.6 6.4L19 5",
+  moon: "M20 14A8 8 0 0110 4a8 8 0 1010 10z",
+  cloud: "M7 18a4 4 0 010-8 5.5 5.5 0 0110.5 1.5A3.3 3.3 0 0117.5 18z",
+  part: "M8 4V2.5M3.5 8H2M4.8 4.8L3.7 3.7M11 5l1-1M5 10a3.5 3.5 0 016-3M9 20a3.5 3.5 0 010-7 5 5 0 019.5 1.5A2.8 2.8 0 0118.5 20z",
+  rain: "M7 14a4 4 0 010-8 5.5 5.5 0 0110.5 1.5A3.3 3.3 0 0117.5 14zM8 17l-1 4M12.5 17l-1 4M17 17l-1 4",
+  snow: "M7 14a4 4 0 010-8 5.5 5.5 0 0110.5 1.5A3.3 3.3 0 0117.5 14zM8 18v.01M12 21v.01M12 17.5v.01M16 18v.01",
+  storm: "M7 14a4 4 0 010-8 5.5 5.5 0 0110.5 1.5A3.3 3.3 0 0117.5 14zM13 12l-3 5h4l-3 5",
+  wind: "M3 9h11a2.5 2.5 0 10-2.5-2.5M3 13h15a2.5 2.5 0 11-2.5 2.5M3 17h7",
+};
+const SKY_OF = { "clear-night": "moon", sunny: "sun", partlycloudy: "part", rainy: "rain", pouring: "rain", hail: "snow", snowy: "snow",
+  "snowy-rainy": "snow", lightning: "storm", "lightning-rainy": "storm", windy: "wind", "windy-variant": "wind" };
+const skyIcon = (state) => `<svg class="wx" viewBox="0 0 24 24" role="img" aria-label="${esc(WEATHER[state] || state)}"><path d="${SKY[SKY_OF[state] || "cloud"]}"/></svg>`;
+const houseNow = () => {  // "2026-12-22T15:21" on the house's clock
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: S.time_zone || undefined, hourCycle: "h23", year: "numeric",
+    month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).formatToParts(new Date()).map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+};
+const minutesTo = (t) => Math.round((Date.parse(t.slice(0, 16) + "Z") - Date.parse(houseNow() + "Z")) / 60000);
+const bigClock = () => { const [t, half] = clock(houseNow()).split(" "); return `<div class="clock">${t}<small>${half}</small></div>`; };
+function band() {
+  const w = S.weather, range = sky?.high != null ? `High ${degrees(sky.high)}${sky.low != null ? `, low ${degrees(sky.low)}` : ""}` : "";
+  const hour = (h) => `${h % 12 || 12} ${h < 12 ? "AM" : "PM"}`;
+  return `<div class="band"><div>${bigClock()}<h1>${longDay(S.today)}</h1></div>
+    ${w ? `<div><div class="wx-now">${skyIcon(w.state)}<strong>${degrees(w.temp)}</strong><span>${esc(WEATHER[w.state] || w.state)}<small style="display:block">${range}</small></span></div>
+      ${sky?.hours.length ? `<div class="hours">${sky.hours.map((h, i) => `<div>${i ? hour(h.hour) : "Now"}${skyIcon(h.state)}<b>${degrees(h.temp)}</b>${h.rain >= 20 ? `${h.rain}%` : ""}</div>`).join("")}</div>` : ""}</div>` : "<div></div>"}
+    ${S.home.length ? `<div class="home">${S.home.map((p) => `<span class="${p.state === "home" ? "" : "away"}">${dot(p.name)}<span>${esc(p.name)} <small>${p.state === "home" ? "Home" : p.state == null ? "Unknown" : p.state === "not_home" ? "Away" : esc(p.state)}</small></span></span>`).join("")}</div>` : ""}</div>`;
+}
+const upcoming = (events) => events.filter((e) => !e.all_day && minutesTo(e.end) > 0)[0];
+function nextUp(events) {
+  const e = upcoming(events);
+  if (!e) return '<div class="next quiet"><span class="grow"><b>Nothing else scheduled today</b></span></div>';
+  const m = minutesTo(e.start), [t, half] = clock(e.start).split(" ");
+  const big = m <= 0 ? "Now" : m < 100 ? `${m}<span>min</span>` : `${t}<span>${half}</span>`;
+  return `<button class="next" style="--c:${esc(colorOf(e.people[0]))}" data-do="event" data-i="${shownEvents.push(e) - 1}">
+    <span class="grow">Next up · ${esc(e.people.join(", "))}<b>${esc(e.title)}</b>${esc(when(e))}${e.location ? ` · ${esc(e.location)}` : ""}</span><span class="big">${big}</span></button>`;
+}
+function houseLine() {
+  const on = S.lights.filter((l) => l.state === "on").length;
+  const bits = [S.lights.length ? on ? `${plural(on, "light")} on` : "Lights off" : "", S.climate?.current != null ? `${degrees(S.climate.current)} inside` : "",
+    S.internet === "off" ? "Internet is down" : ""].filter(Boolean);
+  return bits.length ? `<button class="row" data-do="tab" data-tab="House"><span class="grow"><b>House</b><small>${esc(bits.join(" · "))}</small></span></button>` : "";
+}
+
+// ---- clock screen -------------------------------------------------------------
+let touched = Date.now();
+const idle = $("#idle");
+function drawIdle() {
+  const h = +houseNow().slice(11, 13), e = loaded.soon && upcoming(onDay(loaded.soon.events, S.today));
+  idle.className = h >= 21 || h < 6 ? "night" : "";
+  // Moves a little each minute so nothing burns into the screen.
+  idle.innerHTML = `<div style="transform:translate(${Math.random() * 24 - 12}px,${Math.random() * 24 - 12}px)">${bigClock()}<p style="margin-top:28px">${longDay(S.today)}</p>
+    ${S.weather ? `<p>${degrees(S.weather.temp)} ${esc(WEATHER[S.weather.state] || S.weather.state)}</p>` : ""}${e ? `<p>${esc(e.title)} at ${clock(e.start)}</p>` : ""}</div>`;
+}
+function minute() {
+  if (!S || document.hidden) return;
+  const due = S.idle_minutes && innerWidth >= 720 && !sheet.open && Date.now() - touched > S.idle_minutes * 60000;
+  if (due) { if (idle.hidden) ACT.tab({ tab: "Today" }); idle.hidden = false; drawIdle(); } else draw();
+}
+for (const type of ["pointerdown", "keydown"]) {
+  addEventListener(type, (e) => {
+    touched = Date.now();
+    if (!idle.hidden) { idle.hidden = true; e.preventDefault(); e.stopPropagation(); swallow = true; setTimeout(() => { swallow = false; }, 400); draw(); }
+  }, true);
+}
+let swallow = false;  // the tap that wakes the screen must not also press what's under it
+addEventListener("click", (e) => { if (swallow) { e.stopPropagation(); e.preventDefault(); } }, true);
+setTimeout(function tick() { minute(); setTimeout(tick, 60000 - Date.now() % 60000 + 50); }, 60000 - Date.now() % 60000 + 50);
+
+// ---- screens ----------------------------------------------------------------
+const VIEWS = {
+  Today() {
+    const days = [...Array(8)].map((_, i) => addDays(S.today, i));
+    const soon = loaded.soon;
+    const list = days.map((d) => [d, onDay(soon?.events, d)]).filter(([d, e]) => e.length || d === S.today);
+    const kids = S.kids.map((k) => {
+      const left = k.chores.filter((c) => !c.done);
+      return `<button class="row" data-do="tab" data-tab="Chores"><span class="grow">${kidHead(k)}<small>${left.length ? `${left.length} left: ${esc(left.map((c) => c.name).join(", "))}` : k.chores.length ? "All done!" : "No chores set up"}</small></span></button>`;
+    }).join("");
+    const next = soon ? nextUp(onDay(soon.events, S.today)) : "";
+    return `${band()}
+    <div class="cols two three">
+      <section>${next}<h2>Coming up</h2>${problems(soon)}
+        ${soon ? list.map(([d, e]) => `<h3>${dayName(d)}</h3>${e.map(eventRow).join("") || '<p class="muted">Nothing planned.</p>'}`).join("") : '<p class="muted">Loading…</p>'}</section>
+      ${S.kids.length ? `<section><h2>Chores left today</h2>${kids}</section>` : ""}
+      <section><h2>Want to cook</h2>${mealsView()}${houseLine()}</section>
+    </div>`;
+  },
+
+  Calendar() {
+    const first = monthStart(), data = loaded.month?.key === first ? loaded.month : null;
+    const weeks = Math.ceil((D(month + "-01").getUTCDay() + new Date(Date.UTC(+month.slice(0, 4), +month.slice(5), 0)).getUTCDate()) / 7);
+    let cells = "";
+    for (let i = 0; i < weeks * 7; i++) {
+      const d = addDays(first, i), ev = onDay(data?.events, d);
+      const names = [...new Set(ev.flatMap((e) => e.people))].filter((p) => !hidden.has(p));
+      cells += `<button data-do="day" data-day="${d}" class="${d.slice(0, 7) === month ? "" : "out"} ${d === S.today ? "now" : ""} ${d === day ? "sel" : ""}"
+        aria-label="${longDay(d)}, ${plural(ev.length, "event")}" ${d === day ? 'aria-current="date"' : ""}>${+d.slice(8)}
+        <span class="pips">${names.map((p) => `<i style="--c:${esc(colorOf(p))}"></i>`).join("")}</span>
+        ${ev.slice(0, 2).map((e) => `<em style="--c:${esc(colorOf(e.people[0]))}">${esc(e.title)}</em>`).join("")}${ev.length > 2 ? `<em style="--c:transparent">+${ev.length - 2} more</em>` : ""}</button>`;
+    }
+    const chosen = onDay(data?.events, day);
+    return `<header><h1>${fmt(month + "-01", { month: "long", year: "numeric" })}</h1>
+        <button class="btn" data-do="month" data-n="-1" aria-label="Previous month">‹</button>
+        <button class="btn" data-do="today">Today</button>
+        <button class="btn" data-do="month" data-n="1" aria-label="Next month">›</button></header>
+      ${problems(data)}
+      <div class="chips">${people().map((p) => `<button class="chip" data-do="person" data-name="${esc(p.name)}" aria-pressed="${!hidden.has(p.name)}">${dot(p.name)}${esc(p.name)}</button>`).join("")}</div>
+      <div class="cols calw"><div class="cal">${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((x) => `<span>${x}</span>`).join("")}${cells}</div>
+      <section><h2>${longDay(day)}</h2>${data ? chosen.map(eventRow).join("") || '<p class="muted">Nothing planned.</p>' : '<p class="muted">Loading…</p>'}
+        ${S.calendars.some((c) => c.features & 1) ? '<div class="btns"><button class="btn go" data-do="add">Add event</button></div>' : ""}</section></div>`;
+  },
+
+  Chores() {
+    if (!S.kids.length) return `<header><h1>Chores</h1></header><p>Add your kids on the app's Configuration tab to see chores here.</p>`;
+    const claims = S.claims.map((c) => `<div class="row"><span class="grow"><b>${esc(c.name)}</b><small>${esc(c.note)}</small></span><button class="btn" data-do="handed" data-uid="${esc(c.uid)}">Handed out</button></div>`).join("");
+    return `<header><h1>Chores</h1><button class="btn ${S.parent ? "go" : ""}" data-do="${S.parent ? "lock" : "unlock"}">${S.parent ? "Lock" : "Grown-ups"}</button></header>
+      ${S.parent ? `<section style="margin-bottom:22px"><h2>Unlocked for grown-ups</h2>
+        <div class="row"><span class="grow">Untick chores, spend stars, or give extra ones.</span><button class="btn" data-do="bonus">Bonus stars</button></div>
+        ${claims ? `<h3>To hand out</h3>${claims}` : ""}</section>` : ""}
+      <div class="cols two">${S.kids.map((k) => { const p = progress(k); return `<section>${kidHead(k)}
+        <p class="muted">${p.points ? `${p.done} of ${p.total} stars today` : `${k.chores.filter((c) => c.done).length} of ${k.chores.length} done`} · ${k.streak}-day streak</p>
+        ${k.chores.map((c) => `<button class="row ${c.done ? "on" : ""}" role="checkbox" aria-checked="${c.done}" data-do="chore" data-id="${esc(c.id)}"><span class="box" aria-hidden="true">✓</span><span class="grow chore">${esc(c.name)}</span>${c.points != null ? `<span class="pts ${c.done ? "dim" : ""}">${c.points} ★</span>` : ""}</button>`).join("")}
+        ${S.rewards.length ? "<h3>Rewards</h3>" : ""}${S.rewards.map((r, i) => {
+          const short = r.stars - k.stars;
+          return `<div class="row"><span class="grow"><b>${esc(r.name)}</b><small>${short > 0 ? `${short} more to go` : S.parent ? "Ready" : "Ready. Ask a grown-up"}</small></span>
+            ${short <= 0 && S.parent ? `<button class="btn go" data-do="redeem" data-kid="${esc(k.id)}" data-i="${i}">Spend ${r.stars} ★</button>` : `<span class="pts ${short > 0 ? "dim" : ""}">${r.stars} ★</span>`}</div>`;
+        }).join("")}</section>`; }).join("")}</div>`;
+  },
+
+  House() {
+    const c = S.climate, MODE = { heat: "Heat", cool: "Cool", off: "Off", heat_cool: "Auto", auto: "Auto", fan_only: "Fan", dry: "Dry" };
+    const doing = { heating: "Heating", cooling: "Cooling", idle: "Idle", off: "Off", fan: "Fan on" };
+    const target = wantedTemp ?? c?.target;
+    const thermostat = !c ? "" : !c.mode ? '<h2>Thermostat</h2><p class="warn">The thermostat is offline.</p>' : `<h2>Thermostat</h2><div class="temp">
+        ${target != null ? '<button class="btn square" data-do="temp" data-n="-1" aria-label="Cooler">−</button>' : ""}
+        <div class="grow"><strong>${target != null ? degrees(target) : c.low != null ? `${degrees(c.low)}–${degrees(c.high)}` : MODE[c.mode] || esc(c.mode)}</strong>
+        <div class="muted">${[doing[c.action], c.current != null ? `now ${degrees(c.current)}` : ""].filter(Boolean).join(" · ")}</div></div>
+        ${target != null ? '<button class="btn square" data-do="temp" data-n="1" aria-label="Warmer">+</button>' : ""}</div>
+        <div class="btns">${c.modes.filter((m) => m !== "fan_only" && m !== "dry").map((m) => `<button class="btn" data-do="mode" data-mode="${esc(m)}" aria-pressed="${m === c.mode}">${MODE[m] || esc(m)}</button>`).join("")}</div>`;
+    const temps = S.temperatures.length ? `<h3>Around the house</h3>${S.temperatures.map((t) => `<div class="row"><span class="grow">${esc(t.name)}</span><b>${t.state == null ? "Offline" : degrees(t.state)}</b></div>`).join("")}` : "";
+    const lights = S.lights.length ? `<section><h2>Lights</h2>${S.lights.map((l) => l.state == null ? `<div class="row"><b class="grow">${esc(l.name)}</b><small>Offline</small></div>`
+      : `<button class="row ${l.state === "on" ? "on" : ""}" role="switch" aria-checked="${l.state === "on"}" data-do="light" data-id="${esc(l.id)}"><b class="grow">${esc(l.name)}</b><span class="sw"></span></button>`).join("")}</section>` : "";
+    const speakers = S.speakers.length ? `<section><h2>Speakers</h2>${S.speakers.map((s) => {
+      const active = ["playing", "paused", "buffering"].includes(s.state);
+      return `<div class="row"><span class="grow"><b>${esc(s.name)}</b><small>${s.state == null ? "Offline" : active ? esc(s.title || (s.state === "paused" ? "Paused" : "Playing")) : "Nothing playing"}</small></span>
+        ${active ? `${s.volume != null ? `<button class="btn" data-do="volume" data-id="${esc(s.id)}" data-n="-0.1" aria-label="${esc(s.name)} quieter">−</button><button class="btn" data-do="volume" data-id="${esc(s.id)}" data-n="0.1" aria-label="${esc(s.name)} louder">+</button>` : ""}
+        <button class="btn" data-do="play" data-id="${esc(s.id)}">${s.state === "paused" ? "Play" : "Pause"}</button>` : ""}</div>`;
+    }).join("")}</section>` : "";
+    return `<header><h1>House</h1>${S.internet ? `<span class="aside">Internet is ${S.internet === "on" ? "up" : "down"}</span>` : ""}</header>
+      <div class="cols two three">${thermostat || temps ? `<section>${thermostat}${temps}</section>` : ""}${lights}${speakers}</div>`;
+  },
+};
+
+function mealsView() {
+  if (!meals) return `<p class="muted">${esc(mealsError || "Loading…")}</p>`;
+  const rows = meals.recipes.map((r) => `<button class="row" data-do="meal" data-id="${r.id}">${r.image ? `<img class="photo" alt="" src="api/meals/photo/${encodeURIComponent(r.image)}">` : ""}<b class="grow">${esc(r.title)}</b><small>${time(r)}</small></button>`).join("");
+  return `${mealsError ? `<p class="warn">${esc(mealsError)}</p>` : ""}${rows || '<p class="muted">Nothing picked yet. Tap Want to cook on a recipe in Kitchen List.</p>'}
+    <${S.kitchen_panel ? 'button data-do="kitchen"' : "div"} class="row"><span class="grow"><b>${esc(meals.list_name)}</b><small>${meals.to_buy ? `${meals.to_buy} to buy: ${esc(meals.some.join(", "))}${meals.to_buy > meals.some.length ? "…" : ""}` : "Nothing to buy"}</small></span>${S.kitchen_panel ? "<b>Open ›</b>" : ""}</${S.kitchen_panel ? "button" : "div"}>`;
+}
+
+let lastHtml = "";
+function draw() {
+  if (!S) {
+    if (!online) $("#view").innerHTML = '<p class="warn">Can\'t reach Home Assistant. Trying again…</p>';
+    return;
+  }
+  shownEvents = [];
+  const notice = !online || !S.connected ? '<p class="warn">Reconnecting to Home Assistant. What you see may be out of date.</p>'
+    : !S.configured ? '<p class="warn">Almost there. Add your calendars, kids and devices on this app\'s Configuration tab, then restart it.</p>' : "";
+  const html = notice + VIEWS[tab]();
+  if (html !== lastHtml) {
+    // Keep the keyboard focus where it was when the screen refreshes itself.
+    const f = document.activeElement?.closest?.("#view [data-do]"), key = f && JSON.stringify(f.dataset);
+    $("#view").innerHTML = lastHtml = html;
+    if (key) [...document.querySelectorAll("#view [data-do]")].find((b) => JSON.stringify(b.dataset) === key)?.focus({ preventScroll: true });
+  }
+  if ($("#nav").dataset.tab !== tab) {
+    $("#nav").dataset.tab = tab;
+    $("#nav").innerHTML = Object.entries(TABS).map(([t, d]) => `<button data-do="tab" data-tab="${t}" ${t === tab ? 'aria-current="page"' : ""}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>${t}</button>`).join("");
+  }
+}
+
+// ---- sheets -----------------------------------------------------------------
+const sheet = $("#sheet");
+function open(html, small = false) {
+  sheet.innerHTML = html;
+  sheet.className = small ? "small" : "";
+  sheet.setAttribute("aria-label", $("h1", sheet)?.textContent || "");
+  if (!sheet.open) sheet.showModal();
+}
+sheet.addEventListener("click", (e) => { if (e.target === sheet && !$("form", sheet)) sheet.close(); });
+
+let pin = "", afterPin = null;
+function pinSheet(then) {
+  pin = ""; afterPin = then || null;
+  open(`<h1>Grown-up PIN</h1><div class="pin" aria-live="polite"></div><p class="error" hidden></p>
+    <div class="pad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<button class="btn" data-do="key" data-k="${n}">${n}</button>`).join("")}
+    <button class="btn word" data-do="key" data-k="back">Erase</button><button class="btn" data-do="key" data-k="0">0</button><button class="btn go word" data-do="key" data-k="ok">Unlock</button></div>
+    <div class="btns"><button class="btn" data-do="close">Cancel</button></div>`, true);
+}
+async function pinKey(k) {
+  const err = $(".error", sheet);
+  if (k === "back") pin = pin.slice(0, -1);
+  else if (k !== "ok") pin = (pin + k).slice(0, 8);
+  else if (pin) {
+    const tried = pin; pin = "";
+    try {
+      await api("POST", "api/parent/unlock", { pin: tried });
+      sheet.close();
+      const then = afterPin; afterPin = null;
+      await refresh();
+      if (then) then();
+    } catch (e) { err.textContent = e.message; err.hidden = false; }
+  }
+  const box = $(".pin", sheet);
+  if (box) { box.textContent = "●".repeat(pin.length); if (pin) err.hidden = true; }
+}
+
+let editing = null;
+function eventForm(e) {
+  editing = e || null;
+  const mine = new Set(e ? e.copies.map((c) => c.calendar) : []);
+  const cals = S.calendars.filter((c) => mine.has(c.id) || c.features & 1);
+  const from = e ? e.start.slice(0, 10) : day;
+  open(`<form><h1>${e ? "Change event" : "Add event"}</h1>
+    <label>What<input name="title" required maxlength="200" value="${esc(e?.title)}" autocomplete="off"></label>
+    <fieldset class="pick"><legend>Who</legend><div class="chips">${cals.map((c) => `<button type="button" class="chip" data-do="who" data-id="${esc(c.id)}" aria-pressed="${mine.has(c.id)}">${dot(c.name)}${esc(cals.filter((x) => x.name === c.name).length > 1 ? c.id.split(".")[1].replace(/_/g, " ") : c.name)}</button>`).join("")}</div></fieldset>
+    <label class="check"><input type="checkbox" name="all_day" ${e?.all_day ? "checked" : ""}>All day</label>
+    <label>Day<input type="date" name="day" required value="${from}"></label>
+    <label data-all-day>Last day<input type="date" name="last_day" value="${e ? lastDay(e) : from}"></label>
+    <div class="pair" data-timed><label>Starts<input type="time" name="start" value="${e && !e.all_day ? e.start.slice(11, 16) : "17:00"}"></label>
+    <label>Ends<input type="time" name="end" value="${e && !e.all_day ? e.end.slice(11, 16) : "18:00"}"></label></div>
+    ${e ? "" : `<label>Repeat<select name="repeat">${Object.entries(REPEATS).map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select></label>`}
+    <label>Where<input name="location" maxlength="300" value="${esc(e?.location)}" autocomplete="off"></label>
+    <label>Notes<textarea name="notes" rows="2" maxlength="2000">${esc(e?.notes)}</textarea></label>
+    <p class="error" hidden></p>
+    <div class="btns"><button type="button" class="btn" data-do="close">Cancel</button><button class="btn go">${e ? "Save" : "Add event"}</button></div></form>`);
+  const f = $("form", sheet);
+  const sync = () => {
+    $("[data-all-day]", f).hidden = !f.all_day.checked;
+    $("[data-timed]", f).hidden = f.all_day.checked;
+    if (f.last_day.value < f.day.value) f.last_day.value = f.day.value;
+  };
+  f.addEventListener("change", sync);
+  sync();
+  f.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const err = $(".error", f), allDay = f.all_day.checked, save = $(".go", f);
+    const say = (t) => { err.textContent = t; err.hidden = false; err.scrollIntoView({ block: "nearest" }); };
+    const calendars = [...f.querySelectorAll('[data-do=who][aria-pressed=true]')].map((b) => b.dataset.id);
+    if (!calendars.length) return say("Pick who it's for.");
+    if (!allDay && !f.start.value) return say("Pick a start time.");
+    const event = { title: f.title.value, calendars, day: f.day.value, location: f.location.value, notes: f.notes.value,
+      ...(allDay ? { last_day: f.last_day.value || null } : { start: f.start.value, end: f.end.value || null }),
+      repeat: f.repeat?.value || "" };
+    save.disabled = true;
+    try {
+      if (e) await api("POST", "api/events/edit", { copies: e.copies.map(({ calendar, uid, recurrence_id }) => ({ calendar, uid, recurrence_id })), event });
+      else await api("POST", "api/events", event);
+      day = f.day.value; month = day.slice(0, 7);
+      sheet.close();
+      toast(e ? "Saved" : "Added");
+      refresh();
+    } catch (x) { say(x.message); save.disabled = false; }
+  });
+}
+
+function eventSheet(e) {
+  const can = (bit) => e.copies.every((c) => c.uid && (S.calendars.find((x) => x.id === c.calendar)?.features & bit));
+  const repeats = e.copies.some((c) => c.repeats);
+  // Changing a days-long timed event would lose its last day, so the form handles same-day ones only.
+  const sameDay = e.all_day || addDays(e.start, 1) >= e.end.slice(0, 10) && lastDay(e) === e.start.slice(0, 10) || e.end.slice(11) < e.start.slice(11) && e.end.slice(0, 10) === addDays(e.start, 1);
+  editing = e;
+  open(`<h1>${esc(e.title)}</h1><p><b>${longDay(e.start)}</b><br>${esc(when(e))}</p>
+    <div class="chips">${e.people.map((p) => `<span class="chip">${dot(p)}${esc(p)}</span>`).join("")}</div>
+    ${e.location ? `<p>${esc(e.location)}</p>` : ""}${e.notes ? `<p style="white-space:pre-wrap">${esc(e.notes)}</p>` : ""}
+    ${repeats ? '<p class="muted">This event repeats.</p>' : ""}
+    ${can(2) || can(4) ? "" : '<p class="muted">This calendar can only be changed where it came from.</p>'}
+    <div class="btns">${can(2) ? '<button class="btn danger" data-do="askdelete">Delete</button>' : ""}
+    ${can(4) && !repeats && sameDay ? '<button class="btn" data-do="edit">Change</button>' : ""}<button class="btn" data-do="close">Close</button></div>`);
+}
+function deleteSheet(e) {
+  const repeats = e.copies.some((c) => c.recurrence_id);
+  open(`<h1>Delete ${esc(e.title)}?</h1><p>${longDay(e.start)}${e.people.length > 1 ? `. It comes off ${esc(e.people.join(", "))}'s calendars` : ""}. This can't be undone.</p>
+    <div class="btns" style="flex-direction:column">${repeats ? `<button class="btn danger" data-do="delete" data-scope="one">Just this one</button>
+    <button class="btn danger" data-do="delete" data-scope="future">This and all later ones</button><button class="btn danger" data-do="delete" data-scope="all">Every one</button>`
+    : '<button class="btn danger" data-do="delete" data-scope="all">Delete</button>'}<button class="btn" data-do="close">Keep it</button></div>`, true);
+}
+
+function mealSheet(r) {
+  const lines = (list, tag) => {
+    let html = "", openList = false;
+    for (const x of list || []) {
+      if (x.startsWith("#")) { html += `${openList ? `</${tag}>` : ""}<h3>${esc(x.replace(/^#+\s*/, ""))}</h3>`; openList = false; }
+      else { if (!openList) html += `<${tag}>`; openList = true; html += `<li>${esc(x)}</li>`; }
+    }
+    return html + (openList ? `</${tag}>` : "");
+  };
+  open(`<div class="recipe">${r.image ? `<img class="hero" alt="" src="api/meals/photo/${encodeURIComponent(r.image)}">` : ""}<h1>${esc(r.title)}</h1>
+    <p class="muted">${[time(r), r.servings ? `Serves ${esc(r.servings)}` : ""].filter(Boolean).join(" · ")}</p>
+    ${r.ingredients?.length ? `<h2>Ingredients</h2>${lines(r.ingredients, "ul")}` : ""}${r.instructions?.length ? `<h2>Steps</h2>${lines(r.instructions, "ol")}` : ""}
+    ${r.notes ? `<h2>Notes</h2><p style="white-space:pre-wrap">${esc(r.notes)}</p>` : ""}
+    <div class="btns"><button class="btn" data-do="close">Close</button><button class="btn go" data-do="cooked" data-id="${r.id}">Cooked it</button></div></div>`);
+  sheet.scrollTop = 0;
+}
+function bonusSheet() {
+  open(`<form><h1>Bonus stars</h1><label>Who<select name="kid">${S.kids.map((k) => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join("")}</select></label>
+    <label>Stars<input type="number" name="stars" min="1" max="100" value="5" required inputmode="numeric"></label>
+    <label>What for<input name="reason" maxlength="100" autocomplete="off"></label><p class="error" hidden></p>
+    <div class="btns"><button type="button" class="btn" data-do="close">Cancel</button><button class="btn go">Give stars</button></div></form>`, true);
+  $("form", sheet).addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    $(".go", f).disabled = true;
+    try {
+      await api("POST", "api/rewards/bonus", { kid: f.kid.value, stars: +f.stars.value, reason: f.reason.value });
+      sheet.close(); toast("Stars given"); refresh();
+    } catch (x) { $(".error", f).textContent = x.message; $(".error", f).hidden = false; $(".go", f).disabled = false; }
+  });
+}
+
+function goTo(path) {  // move Home Assistant itself to another sidebar page
+  try {
+    window.parent.history.pushState(null, "", path);
+    window.parent.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+  } catch { window.top.location.href = path; }
+}
+
+// ---- taps -------------------------------------------------------------------
+const ACT = {
+  tab: (d) => { tab = d.tab; history.replaceState(null, "", "#" + tab); scrollTo(0, 0); draw(); if (tab === "Calendar") refresh(); },
+  close: () => sheet.close(),
+  kitchen: () => goTo(S.kitchen_panel),
+  event: (d) => eventSheet(shownEvents[+d.i]),
+  edit: () => eventForm(editing),
+  askdelete: () => deleteSheet(editing),
+  delete: async (d) => {
+    const copies = editing.copies.map(({ calendar, uid, recurrence_id }) => ({ calendar, uid, recurrence_id }));
+    if (await attempt(() => api("POST", "api/events/delete", { copies, scope: d.scope }))) { sheet.close(); toast("Deleted"); refresh(); }
+  },
+  add: () => eventForm(),
+  who: (d, b) => b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") !== "true"),
+  person: (d) => { hidden.has(d.name) ? hidden.delete(d.name) : hidden.add(d.name); localStorage.setItem("fp-hidden", JSON.stringify([...hidden])); draw(); },
+  day: (d) => { day = d.day; if (day.slice(0, 7) !== month) { month = day.slice(0, 7); refresh(); } draw(); },
+  month: (d) => { month = addMonths(month, +d.n); day = month === S.today.slice(0, 7) ? S.today : month + "-01"; draw(); refresh(); },
+  today: () => { day = S.today; month = day.slice(0, 7); draw(); refresh(); },
+  unlock: () => pinSheet(),
+  lock: () => attempt(() => api("POST", "api/parent/lock")),
+  key: (d) => pinKey(d.k),
+  chore: async (d) => {
+    const c = S.kids.flatMap((k) => k.chores).find((x) => x.id === d.id);
+    const set = () => attempt(() => api("PUT", `api/chores/${d.id}`, { on: !c.done }));
+    if (c.done && !S.parent) return pinSheet(set);
+    if (await set()) refreshSoon();
+  },
+  redeem: async (d) => {
+    const r = S.rewards[+d.i], k = S.kids.find((x) => x.id === d.kid);
+    open(`<h1>Spend ${r.stars} stars?</h1><p>${esc(k.name)} gets: ${esc(r.name)}.</p><div class="btns"><button class="btn" data-do="close">Cancel</button>
+      <button class="btn go" data-do="spend" data-kid="${esc(d.kid)}" data-i="${d.i}">Spend ${r.stars} ★</button></div>`, true);
+  },
+  spend: async (d, b) => {
+    b.disabled = true;
+    if (await attempt(() => api("POST", "api/rewards/redeem", { kid: d.kid, reward: +d.i }))) { toast("Reward added to the list to hand out"); refreshSoon(); }
+    sheet.close();
+  },
+  handed: async (d, b) => { b.disabled = true; if (await attempt(() => api("POST", "api/rewards/handed-out", { uid: d.uid }))) refreshSoon(); else b.disabled = false; },
+  bonus: () => bonusSheet(),
+  light: (d) => {
+    const l = S.lights.find((x) => x.id === d.id), before = l.state;
+    l.state = before === "on" ? "off" : "on"; draw();
+    attempt(() => api("PUT", `api/lights/${d.id}`, { on: l.state === "on" })).then((ok) => { if (!ok) { l.state = before; draw(); } });
+  },
+  play: (d) => attempt(() => api("PUT", `api/speakers/${d.id}`, { action: "play_pause" })),
+  volume: (d) => {
+    const s = S.speakers.find((x) => x.id === d.id);
+    s.volume = Math.min(1, Math.max(0, Math.round((s.volume + +d.n) * 100) / 100));
+    attempt(() => api("PUT", `api/speakers/${d.id}`, { action: "volume", volume: s.volume }));
+  },
+  mode: (d) => attempt(() => api("PUT", "api/climate", { mode: d.mode })),
+  temp: (d) => {  // several quick taps become one change
+    const c = S.climate;
+    wantedTemp = Math.min(c.max ?? 95, Math.max(c.min ?? 45, (wantedTemp ?? c.target) + +d.n * c.step));
+    draw();
+    clearTimeout(tempTimer);
+    tempTimer = setTimeout(async () => {
+      const t = wantedTemp;
+      await attempt(() => api("PUT", "api/climate", { temperature: t }));
+      await new Promise((r) => setTimeout(r, 1500));  // give the thermostat time to report back
+      if (wantedTemp === t) { wantedTemp = null; refresh(); }
+    }, 900);
+  },
+  meal: (d) => mealSheet(meals.recipes.find((r) => r.id === +d.id)),
+  cooked: async (d, b) => { b.disabled = true; if (await attempt(() => api("POST", `api/meals/${d.id}/cooked`))) { sheet.close(); refresh(); } else b.disabled = false; },
+};
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-do]");
+  if (b && !b.disabled) ACT[b.dataset.do](b.dataset, b);
+});
+document.addEventListener("keydown", (e) => {
+  if (!sheet.open || !$(".pad", sheet)) return;
+  if (/^\d$/.test(e.key)) pinKey(e.key);
+  else if (e.key === "Backspace") pinKey("back");
+  else if (e.key === "Enter" && !e.target.closest?.("[data-do]")) pinKey("ok");
+});
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+setInterval(() => { if (!document.hidden) refresh(); }, 60000);
+refresh();
+connect();

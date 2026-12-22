@@ -1,0 +1,193 @@
+"""The connection to Home Assistant: one websocket that keeps every state fresh, plus REST for calendars.
+
+Calendars need the websocket because only it can edit and delete events (the calendar services can't).
+"""
+from __future__ import annotations
+
+import asyncio
+import itertools
+import json
+import logging
+from typing import Awaitable, Callable
+
+import httpx
+import websockets
+
+log = logging.getLogger("family.ha")
+
+
+class HAError(Exception):
+    """Home Assistant couldn't be reached or refused the request. The text is shown to the user."""
+
+
+class HomeAssistant:
+    def __init__(self, base_url: str, ws_url: str, token: str,
+                 on_change: Callable[[set[str]], Awaitable[None]], timeout: float = 15):
+        self.ws_url, self.token, self.on_change, self.timeout = ws_url, token, on_change, timeout
+        self.states: dict[str, dict] = {}   # entity_id -> {"s": state, "a": attributes}
+        self.config: dict = {}
+        self.chore_points: dict[str, int] = {}
+        self.connected = False
+        self._ws = None
+        self._ids = itertools.count(1)
+        self._waiting: dict[int, asyncio.Future] = {}
+        self._states_id = 0
+        self.http = httpx.AsyncClient(base_url=base_url.rstrip("/"), timeout=timeout,
+                                      headers={"Authorization": f"Bearer {token}"})
+
+    # ---- connection -------------------------------------------------------------
+    async def run(self) -> None:
+        """Stay connected for the life of the app."""
+        delay = 1
+        while True:
+            try:
+                await self._session()
+                delay = 1
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("Lost Home Assistant (%s: %s). Trying again in %ss.", type(exc).__name__, exc, delay)
+            await self._disconnected()
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 30)
+
+    async def _disconnected(self) -> None:
+        self._ws = None
+        was, self.connected = self.connected, False
+        for fut in self._waiting.values():
+            if not fut.done():
+                fut.set_exception(HAError("Home Assistant disconnected. Try again in a moment."))
+        self._waiting.clear()
+        if was:
+            await self.on_change(set())
+
+    async def _session(self) -> None:
+        async with websockets.connect(self.ws_url, max_size=None, open_timeout=self.timeout) as ws:
+            await ws.recv()  # auth_required
+            await ws.send(json.dumps({"type": "auth", "access_token": self.token}))
+            answer = json.loads(await ws.recv())
+            if answer.get("type") != "auth_ok":
+                raise HAError("Home Assistant refused the app's token")
+            self._ws = ws
+            setup = asyncio.create_task(self._setup())
+            setup.add_done_callback(lambda t: self._setup_done(t, ws))
+            try:
+                async for raw in ws:
+                    await self._receive(json.loads(raw))
+            finally:
+                setup.cancel()
+
+    def _setup_done(self, task: asyncio.Task, ws) -> None:
+        if not task.cancelled() and task.exception():
+            log.warning("Couldn't read Home Assistant's setup: %s", task.exception())
+            asyncio.ensure_future(ws.close())  # start over instead of running half connected
+
+    async def _setup(self) -> None:
+        self.config = await self.command({"type": "get_config"})
+        self.states = {}
+        self._states_id = next(self._ids)
+        await self.command({"type": "subscribe_entities"}, self._states_id)
+
+    async def load_chore_points(self, automation: str) -> None:
+        """Point values live in the chore automation. Reading them there keeps one copy."""
+        try:
+            out = await self.command({"type": "automation/config", "entity_id": automation})
+            found = _find_key(out, "chore_points")
+            self.chore_points = {k: int(v) for k, v in (found or {}).items()}
+        except (HAError, ValueError, TypeError, AttributeError) as exc:
+            log.warning("No chore point values from %s: %s", automation, exc)
+
+    async def _receive(self, msg: dict) -> None:
+        if msg.get("type") == "result":
+            fut = self._waiting.pop(msg["id"], None)
+            if fut and not fut.done():
+                if msg.get("success"):
+                    fut.set_result(msg.get("result"))
+                else:
+                    fut.set_exception(HAError((msg.get("error") or {}).get("message") or "Home Assistant said no."))
+        elif msg.get("type") == "event" and msg.get("id") == self._states_id:
+            event = msg["event"]
+            changed = set()
+            for eid, full in (event.get("a") or {}).items():
+                self.states[eid] = {"s": full.get("s"), "a": full.get("a") or {}}
+                changed.add(eid)
+            for eid, diff in (event.get("c") or {}).items():
+                entry = self.states.setdefault(eid, {"s": None, "a": {}})
+                plus, minus = diff.get("+") or {}, diff.get("-") or {}
+                if "s" in plus:
+                    entry["s"] = plus["s"]
+                entry["a"] = {k: v for k, v in entry["a"].items() if k not in (minus.get("a") or [])}
+                entry["a"].update(plus.get("a") or {})
+                changed.add(eid)
+            for eid in event.get("r") or []:
+                self.states.pop(eid, None)
+                changed.add(eid)
+            self.connected = True
+            await self.on_change(changed)
+
+    # ---- requests ---------------------------------------------------------------
+    async def command(self, payload: dict, msg_id: int | None = None):
+        ws = self._ws
+        if ws is None:
+            raise HAError("Home Assistant isn't connected yet. Try again in a moment.")
+        msg_id = msg_id or next(self._ids)
+        fut = asyncio.get_running_loop().create_future()
+        self._waiting[msg_id] = fut
+        try:
+            await ws.send(json.dumps({"id": msg_id, **payload}))
+            return await asyncio.wait_for(fut, self.timeout)
+        except asyncio.TimeoutError as exc:
+            raise HAError("Home Assistant took too long to answer.") from exc
+        except websockets.ConnectionClosed as exc:
+            raise HAError("Home Assistant disconnected. Try again in a moment.") from exc
+        finally:
+            self._waiting.pop(msg_id, None)
+
+    async def call(self, service: str, entity_id: str | None = None, data: dict | None = None,
+                   response: bool = False):
+        domain, name = service.split(".", 1)
+        msg = {"type": "call_service", "domain": domain, "service": name, "service_data": data or {}}
+        if entity_id:
+            msg["target"] = {"entity_id": entity_id}
+        if response:
+            msg["return_response"] = True
+        out = await self.command(msg)
+        return (out or {}).get("response") if response else None
+
+    async def calendar_events(self, entity_id: str, start: str, end: str) -> list[dict]:
+        try:
+            resp = await self.http.get(f"/calendars/{entity_id}", params={"start": start, "end": end})
+        except httpx.HTTPError as exc:
+            raise HAError(f"can't be reached ({type(exc).__name__})") from exc
+        if resp.status_code >= 400:
+            raise HAError(f"answered {resp.status_code}")
+        return resp.json()
+
+    # ---- reading states ---------------------------------------------------------
+    def state(self, entity_id: str) -> str | None:
+        """None when it's missing or offline."""
+        value = (self.states.get(entity_id) or {}).get("s")
+        return None if value in (None, "unavailable", "unknown") else value
+
+    def attr(self, entity_id: str, name: str, default=None):
+        return ((self.states.get(entity_id) or {}).get("a") or {}).get(name, default)
+
+    def number(self, entity_id: str) -> float | None:
+        try:
+            return float(self.state(entity_id))
+        except (TypeError, ValueError):
+            return None
+
+
+def _find_key(tree, key: str):
+    """The first dict stored under `key` anywhere in an automation's config."""
+    if isinstance(tree, dict):
+        if isinstance(tree.get(key), dict):
+            return tree[key]
+        tree = list(tree.values())
+    if isinstance(tree, list):
+        for branch in tree:
+            found = _find_key(branch, key)
+            if found is not None:
+                return found
+    return None

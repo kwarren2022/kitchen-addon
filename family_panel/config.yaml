@@ -1,0 +1,68 @@
+name: Family Panel
+version: "0.1.0"
+slug: family_panel
+description: Calendar, chores, meals and house controls on one screen
+url: https://github.com/kwarren2022/kitchen-addon
+arch:
+  - aarch64
+  - amd64
+init: false
+startup: application
+boot: auto
+ingress: true
+ingress_port: 8099
+ingress_stream: true
+panel_icon: mdi:home-heart
+panel_title: Family
+panel_admin: false
+backup: hot
+# Lets the app read states and calendars, and run the chore scripts and house controls.
+homeassistant_api: true
+options:
+  weather: weather.home
+  climate: ""
+  internet: ""
+  reward_claims: todo.reward_claims
+  chore_automation: automation.chore_points_ledger
+  idle_minutes: 0
+  calendars: []
+  kids: []
+  rewards:
+    - name: 30 min extra screen time
+      stars: 15
+    - name: Pick tonight's movie
+      stars: 20
+    - name: Ice cream run
+      stars: 25
+  temperatures: []
+  lights: []
+  speakers: []
+schema:
+  weather: str?
+  climate: str?
+  internet: str?
+  reward_claims: str?
+  chore_automation: str?
+  kitchen_list_url: str?
+  idle_minutes: int(0,240)?
+  calendars:
+    - entity: str
+      name: str
+      color: str?
+      person: str?
+  kids:
+    - id: str
+      name: str
+      color: str?
+  rewards:
+    - name: str
+      stars: int(1,)
+  temperatures:
+    - entity: str
+      name: str
+  lights:
+    - entity: str
+      name: str
+  speakers:
+    - entity: str
+      name: str

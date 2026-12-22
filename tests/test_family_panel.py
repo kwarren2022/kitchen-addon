@@ -1,0 +1,176 @@
+"""Family Panel against a pretend Home Assistant and the real Kitchen List. Run with: pytest tests"""
+import socket
+import time
+from datetime import timedelta
+
+import httpx
+import pytest
+
+import fake_ha
+import run_panel
+
+T = fake_ha.TODAY
+
+
+def free_ports():
+    socks = [socket.socket() for _ in range(3)]
+    for s in socks:
+        s.bind(("127.0.0.1", 0))
+    ports = [s.getsockname()[1] for s in socks]
+    for s in socks:
+        s.close()
+    return ports
+
+
+@pytest.fixture()
+def env():
+    urls, stop = run_panel.start(free_ports())
+    with httpx.Client(base_url=urls["panel"], timeout=20) as c:
+        c.ha = urls["ha"]
+        c.calls = lambda: httpx.get(urls["ha"] + "/_calls").json()
+        yield c
+    stop()
+
+
+def wait(check):
+    for _ in range(50):
+        if check():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def events(c, days=8):
+    return c.get("/api/events", params={"start": T, "end": T + timedelta(days)}).raise_for_status().json()
+
+
+def find(c, title, days=30):
+    return next((e for e in events(c, days)["events"] if e["title"] == title), None)
+
+
+def refs(e):
+    return [{k: x[k] for k in ("calendar", "uid", "recurrence_id")} for x in e["copies"]]
+
+
+def unlock(c):
+    c.post("/api/parent/unlock", json={"pin": fake_ha.PIN}).raise_for_status()
+
+
+def test_state_events_forecast_and_meals(env):
+    assert wait(lambda: env.get("/api/state").json()["kids"][0]["chores"][0]["points"])
+    s = env.get("/api/state").json()
+    sam = s["kids"][0]
+    assert [(x["name"], x["points"], x["done"]) for x in sam["chores"]] == [("Load the dishwasher", 5, True), ("Make your bed", 2, False)]
+    assert (sam["stars"], sam["streak"], s["today"], s["time_zone"]) == (18, 3, T.isoformat(), "America/New_York")
+    assert [x["name"] for x in s["calendars"] if x["missing"]] == ["Kim"]
+    assert s["temperatures"][1]["state"] is None and s["climate"]["target"] == 68
+    assert s["home"] == [{"name": "Alex", "state": "home"}, {"name": "Jo", "state": "not_home"}]
+
+    out = events(env)
+    assert out["problems"] == ["Kim"]
+    dinner = find(env, "Dinner with Grandma")
+    assert dinner["people"] == ["Sam", "Alex"] and len(dinner["copies"]) == 2
+    assert find(env, "Trash Day")["copies"][0]["repeats"] and find(env, "Camp")["all_day"]
+    assert env.get("/api/events", params={"start": T, "end": T + timedelta(400)}).status_code == 400
+
+    f = env.get("/api/forecast").json()
+    assert (f["high"], f["low"], len(f["hours"])) == (38, 27, 8)
+
+    m = env.get("/api/meals").json()
+    assert [r["title"] for r in m["recipes"]] == ["Chicken tacos", "Tomato soup"]
+    assert m["to_buy"] == 2 and set(m["some"]) == {"Milk", "Eggs"}
+    env.post(f"/api/meals/{m['recipes'][0]['id']}/cooked").raise_for_status()
+    assert [r["title"] for r in env.get("/api/meals").json()["recipes"]] == ["Tomato soup"]
+    assert env.get("/api/meals/photo/..%2F..%2Fapi").status_code == 404
+
+
+def test_add_change_and_delete_events(env):
+    day = (T + timedelta(2)).isoformat()
+    new = {"title": " Recital ", "calendars": ["calendar.sam", "calendar.alex"], "day": day, "start": "22:30", "end": "00:15"}
+    env.post("/api/events", json=new).raise_for_status()
+    e = find(env, "Recital")
+    assert e["people"] == ["Sam", "Alex"] and e["start"].startswith(day + "T22:30")
+    assert e["end"].startswith((T + timedelta(3)).isoformat() + "T00:15")
+
+    # Move it from Alex to Pets and make it all day.
+    change = {"title": "Big recital", "calendars": ["calendar.sam", "calendar.rex"], "day": day, "last_day": day}
+    env.post("/api/events/edit", json={"copies": refs(e), "event": change}).raise_for_status()
+    assert find(env, "Recital") is None
+    e = find(env, "Big recital")
+    assert e["people"] == ["Sam", "Pets"] and e["all_day"] and e["end"] == (T + timedelta(3)).isoformat()
+    env.post("/api/events/delete", json={"copies": refs(e)}).raise_for_status()
+    assert find(env, "Big recital") is None
+
+    trash = [x for x in events(env, 30)["events"] if x["title"] == "Trash Day"]
+    assert env.post("/api/events/edit", json={"copies": refs(trash[0]), "event": change}).status_code == 400
+    env.post("/api/events/delete", json={"copies": refs(trash[1]), "scope": "one"}).raise_for_status()
+    assert [x["start"] for x in events(env, 30)["events"] if x["title"] == "Trash Day"] == [trash[0]["start"], trash[2]["start"]]
+    env.post("/api/events/delete", json={"copies": refs(trash[0]), "scope": "future"}).raise_for_status()
+    assert find(env, "Trash Day") is None
+
+    trip = find(env, "Work trip")
+    assert env.post("/api/events/delete", json={"copies": refs(trip)}).status_code == 400  # read-only calendar
+    for bad in ({"title": "  "}, {"last_day": (T - timedelta(1)).isoformat(), "start": None}, {"start": "25:00"}, {"calendars": []}):
+        assert env.post("/api/events", json={**new, **bad}).status_code == 422, bad
+    assert env.post("/api/events", json={**new, "calendars": ["calendar.sam", "calendar.google"]}).status_code == 400
+    assert find(env, "Recital") is None  # nothing half added
+
+
+def test_chores_and_grown_up_lock(env):
+    bed, dishes = "/api/chores/input_boolean.chore_sam_bed", "/api/chores/input_boolean.chore_sam_dishwasher"
+    sam = lambda: env.get("/api/state").json()["kids"][0]  # noqa: E731
+    env.put(bed, json={"on": True}).raise_for_status()
+    assert wait(lambda: sam()["stars"] == 20)
+    spend = {"kid": "sam", "reward": 1}
+    for r in (env.put(dishes, json={"on": False}), env.post("/api/rewards/redeem", json=spend), env.post("/api/rewards/bonus", json={"kid": "sam", "stars": 5}),
+              env.post("/api/rewards/handed-out", json={"uid": "c1"}), env.post("/api/parent/unlock", json={"pin": "1111"})):
+        assert r.status_code == 403
+    assert env.get("/api/state").json()["claims"] == []
+
+    unlock(env)
+    assert [c["uid"] for c in env.get("/api/state").json()["claims"]] == ["c1"]
+    env.calls()
+    env.post("/api/rewards/redeem", json=spend).raise_for_status()
+    assert env.calls() == [["script.redeem_reward", None, {"kid": "sam", "reward": "Pick tonight's movie", "cost": 20}]]
+    assert wait(lambda: sam()["stars"] == 0)
+    assert env.post("/api/rewards/redeem", json=spend).status_code == 400
+    env.post("/api/rewards/bonus", json={"kid": "alex", "stars": 5, "reason": "Helping"}).raise_for_status()
+    assert [c[2] for c in env.calls() if c[0] != "todo.get_items"] == [{"option": "Alex"}, {"value": 5}, {"value": "Helping"}, {}]
+    env.post("/api/rewards/handed-out", json={"uid": "c1"}).raise_for_status()
+    env.put(dishes, json={"on": False}).raise_for_status()
+    env.post("/api/parent/lock").raise_for_status()
+    assert wait(lambda: not env.get("/api/state").json()["parent"])
+
+
+def test_pin_guessing_is_slowed(env):
+    codes = [env.post("/api/parent/unlock", json={"pin": f"000{i}"}).status_code for i in range(6)]
+    assert codes == [403] * 5 + [429]
+
+
+def test_house_controls_only_touch_listed_devices(env):
+    env.put("/api/lights/switch.night", json={"on": True}).raise_for_status()
+    assert wait(lambda: env.get("/api/state").json()["lights"][1]["state"] == "on")
+    assert env.put("/api/lights/switch.secret", json={"on": True}).status_code == 404
+    assert env.put("/api/chores/input_boolean.parent_mode", json={"on": True}).status_code == 404
+    env.put("/api/climate", json={"temperature": 70}).raise_for_status()
+    assert env.put("/api/climate", json={"temperature": 120}).status_code == 400
+    assert env.put("/api/climate", json={"mode": "party"}).status_code == 400
+    env.put("/api/speakers/media_player.kitchen", json={"action": "volume", "volume": 0.5}).raise_for_status()
+    assert wait(lambda: (s := env.get("/api/state").json())["climate"]["target"] == 70 and s["speakers"][0]["volume"] == 0.5)
+
+
+def test_reconnects(env):
+    httpx.post(env.ha + "/_drop")
+    assert wait(lambda: env.get("/healthz").json()["home_assistant"])
+    env.put("/api/lights/switch.night", json={"on": True}).raise_for_status()
+
+
+def test_only_home_assistant_may_reach_it():
+    from starlette.testclient import TestClient
+    import sys
+    sys.path.insert(0, str(run_panel.ROOT / "family_panel"))
+    from panel import main
+    client = TestClient(main.app)  # not started, and not calling from the ingress address
+    assert client.get("/api/state").status_code == 403
+    assert client.put("/api/lights/switch.x", json={"on": True}).status_code == 403
+    assert client.get("/healthz").status_code == 200
