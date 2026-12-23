@@ -25,8 +25,9 @@ from . import settings
 from .doorbell import Doorbell
 from .ha import HAError, HomeAssistant
 from .photos import MAX_BYTES, MOST, NotAPhoto, Photos
+from .upkeep import MOST as MOST_JOBS, Upkeep, should_tell
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 STATIC_DIR = Path(__file__).parent / "static"
 INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
 CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
@@ -41,6 +42,8 @@ opts = settings.load()
 KITCHEN_URL = settings.kitchen_list_url(opts)
 KITCHEN_HOST = urlsplit(KITCHEN_URL).hostname or ""
 KITCHEN_PANEL = "/" + KITCHEN_HOST.replace("-", "_") if KITCHEN_HOST.endswith("-kitchen-list") else ""
+_host = os.environ.get("HOSTNAME", "")
+MY_PANEL = "/" + _host.replace("-", "_") if _host.endswith("-family-panel") else ""  # opened by a reminder
 CALENDARS = {c["entity"]: c for c in opts["calendars"]}
 KIDS = {k["id"]: k for k in opts["kids"]}
 TOKEN = os.environ.get("SUPERVISOR_TOKEN", "")
@@ -132,6 +135,7 @@ ha = HomeAssistant(os.environ.get("HA_API_URL", "http://supervisor/core/api"),
                    os.environ.get("HA_WS_URL", "ws://supervisor/core/websocket"), TOKEN, ha_changed)
 photos = Photos()
 doorbell = Doorbell(opts["doorbell_camera"], opts["doorbell_ring"])
+upkeep = Upkeep()
 adding = asyncio.Lock()  # one at a time: opening a big photo takes a lot of memory
 kitchen = httpx.AsyncClient(base_url=KITCHEN_URL, timeout=8)
 
@@ -139,9 +143,11 @@ kitchen = httpx.AsyncClient(base_url=KITCHEN_URL, timeout=8)
 @asynccontextmanager
 async def lifespan(_app):
     task = asyncio.create_task(ha.run())
+    reminders = asyncio.create_task(remind_forever())
     log.info("Meals come from %s", KITCHEN_URL or "nowhere: Kitchen List wasn't found")
     yield
     task.cancel()
+    reminders.cancel()
 
 
 app = FastAPI(title="Family Panel", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
@@ -287,6 +293,7 @@ def snapshot() -> dict:
         "speakers": [{**device(s), "title": ha.attr(s["entity"], "media_title"),
                       "volume": ha.attr(s["entity"], "volume_level")} for s in opts["speakers"]],
         "doorbell": doorbell.out(ha), "kitchen_panel": KITCHEN_PANEL, "photos": {"count": len(photos.ids), "rev": photos.rev},
+        "upkeep": upkeep.out(),
     }
 
 
@@ -659,6 +666,172 @@ async def bonus(body: Bonus):
     await ha.call("input_text.set_value", "input_text.bonus_reason", {"value": body.reason.strip()})
     await ha.call("script.award_bonus_from_form")
     return {"ok": True}
+
+
+# ---- upkeep: jobs around the house with a date to finish ---------------------------------
+
+class Job(BaseModel):
+    title: str = Field(min_length=1, max_length=100)
+    due: date
+    every: int | None = Field(default=None, ge=1, le=999)  # None = just once
+    unit: Literal["day", "week", "month", "year"] = "month"
+    count_from: Literal["done", "due"] = "done"  # the next date counts from the day it was done, or from the due date
+    lead: int = Field(default=0, ge=0, le=60)    # days before the due date to send the first reminder
+    who: str = Field(default="", max_length=60)
+    notes: str = Field(default="", max_length=1000)
+
+    @model_validator(mode="after")
+    def _check(self):
+        self.title = self.title.strip()
+        if not self.title:
+            raise ValueError("Give the job a name.")
+        if not 2000 <= self.due.year <= 2100 or self.every and self.unit == "year" and self.every > 50:
+            raise ValueError("Pick a date and repeat that make sense.")
+        return self
+
+
+class Jobs(BaseModel):
+    jobs: list[Job] = Field(min_length=1, max_length=60)
+
+
+class Finished(BaseModel):
+    due: date        # the due date the screen showed, so two people ticking it at once counts once
+    on: date | None = None
+
+
+class ReminderSettings(BaseModel):
+    phones: list[str] = Field(max_length=30)
+    hour: int = Field(ge=6, le=20)
+
+
+def job_or_404(job_id: str) -> dict:
+    job = upkeep.find(job_id)
+    if not job:
+        raise fail("That job was deleted.", 404)
+    return job
+
+
+async def keep(change, *args) -> None:
+    try:
+        change(*args)
+    except OSError as exc:
+        log.warning("Couldn't save the upkeep list: %s", exc)
+        raise fail("Couldn't save that. Home Assistant may be out of space.", 507) from exc
+    await hub.changed()
+
+
+@app.post("/api/upkeep", status_code=201)
+async def add_jobs(body: Jobs):
+    if len(upkeep.jobs) + len(body.jobs) > MOST_JOBS:
+        raise fail(f"The list is full at {MOST_JOBS} jobs. Delete some first.", 409)
+    await keep(upkeep.add, [j.model_dump(mode="json") for j in body.jobs])
+    return {"added": len(body.jobs)}
+
+
+@app.get("/api/upkeep/phones")
+async def reminder_phones():
+    return {"phones": await phones()}
+
+
+async def phones() -> list[dict]:
+    services = (await ha.command({"type": "get_services"})).get("notify") or {}
+    return [{"id": s, "name": s.removeprefix("mobile_app_").replace("_", " ")} for s in sorted(services) if s.startswith("mobile_app_")]
+
+
+@app.put("/api/upkeep/reminders")
+async def set_reminders(body: ReminderSettings):
+    known = {p["id"] for p in await phones()}
+    if set(body.phones) - known:
+        raise fail("One of those phones is no longer in Home Assistant.", 404)
+
+    def change():
+        upkeep.phones, upkeep.hour = list(dict.fromkeys(body.phones)), body.hour
+        upkeep.save()
+    await keep(change)
+    return {"ok": True}
+
+
+@app.post("/api/upkeep/reminders/test")
+async def test_reminder():
+    if not upkeep.phones:
+        raise fail("Pick a phone first.")
+    if not await notify("Reminders are working. Jobs around the house will show up like this."):
+        raise fail("Home Assistant couldn't reach the phone.", 502)
+    return {"ok": True}
+
+
+@app.put("/api/upkeep/{job_id}")
+async def change_job(job_id: str, body: Job):
+    await keep(upkeep.change, job_or_404(job_id), body.model_dump(mode="json"))
+    return {"ok": True}
+
+
+@app.delete("/api/upkeep/{job_id}")
+async def delete_job(job_id: str):
+    await keep(upkeep.remove, job_or_404(job_id))
+    return {"ok": True}
+
+
+@app.post("/api/upkeep/{job_id}/done")
+async def finish_job(job_id: str, body: Finished):
+    job, on = job_or_404(job_id), body.on or today()
+    if job["due"] != body.due.isoformat():
+        raise fail("Somebody already marked that done.", 409)
+    if on > today() or on.year < 2000:
+        raise fail("Pick today or an earlier day.")
+    await keep(upkeep.finish, job, on)
+    return {"due": job["due"]}
+
+
+@app.post("/api/upkeep/{job_id}/undo")
+async def undo_job(job_id: str):
+    job = job_or_404(job_id)
+    if not job["history"]:
+        raise fail("There's nothing to undo.")
+    await keep(upkeep.undo, job)
+    return {"ok": True}
+
+
+async def notify(message: str) -> bool:
+    extra = {"tag": "family-upkeep", **({"url": MY_PANEL, "clickAction": MY_PANEL} if MY_PANEL else {})}
+    sent = False
+    for phone in upkeep.phones:
+        try:
+            await ha.call(f"notify.{phone}", data={"title": "House upkeep", "message": message, "data": extra})
+            sent = True
+        except HAError as exc:
+            log.warning("Couldn't remind %s: %s", phone, exc)
+    return sent
+
+
+def due_words(job: dict, day: date) -> str:
+    n = (date.fromisoformat(job["due"]) - day).days
+    when = "due today" if n == 0 else "due tomorrow" if n == 1 else f"due in {n} days" if n > 0 else "1 day overdue" if n == -1 else f"{-n} days overdue"
+    return f"{job['title']}: {when}" + (f" ({job['who']})" if job["who"] else "")
+
+
+async def remind(now: datetime) -> bool:
+    """One message a day at most, naming every job that needs bringing up."""
+    if not upkeep.phones or not upkeep.hour <= now.hour < 21:
+        return False
+    day = now.date()
+    jobs = sorted((j for j in upkeep.jobs if should_tell(j, day)), key=lambda j: j["due"])
+    if not jobs or not await notify("\n".join(due_words(j, day) for j in jobs)):
+        return False
+    for j in jobs:
+        j["told"] = day.isoformat()
+    upkeep.save()
+    return True
+
+
+async def remind_forever() -> None:
+    while True:
+        await asyncio.sleep(float(os.environ.get("REMIND_EVERY", 300)))
+        try:
+            if ha.connected and ha.config.get("time_zone"):
+                await remind(datetime.now(ZoneInfo(ha.config["time_zone"])))
+        except Exception:
+            log.exception("Couldn't send reminders")
 
 
 # ---- house ------------------------------------------------------------------------

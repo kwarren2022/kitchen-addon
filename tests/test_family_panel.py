@@ -357,3 +357,76 @@ def test_only_home_assistant_may_reach_it():
     assert client.get("/api/state").status_code == 403
     assert client.put("/api/lights/switch.x", json={"on": True}).status_code == 403
     assert client.get("/healthz").status_code == 200
+
+
+def test_upkeep_jobs(env):
+    iso = lambda n: (T + timedelta(n)).isoformat()  # noqa: E731
+    jobs = lambda: env.get("/api/state").json()["upkeep"]["jobs"]  # noqa: E731
+    new = [{"title": " Furnace filter ", "due": iso(-2), "every": 30, "unit": "day", "notes": "16x25x1"},
+           {"title": "Trash bins", "due": iso(-8), "every": 1, "unit": "week", "count_from": "due"},
+           {"title": "Fix the gate", "due": iso(3)}]
+    assert env.post("/api/upkeep", json={"jobs": new}).json() == {"added": 3}
+    bins, furnace, gate = jobs()
+    assert furnace["title"] == "Furnace filter" and gate["every"] is None and furnace["done"] == []
+
+    # Two people tick it at once: it counts once, and undo puts it back.
+    assert env.post(f"/api/upkeep/{furnace['id']}/done", json={"due": iso(-2)}).json() == {"due": iso(30)}
+    assert env.post(f"/api/upkeep/{furnace['id']}/done", json={"due": iso(-2)}).status_code == 409
+    env.post(f"/api/upkeep/{furnace['id']}/undo").raise_for_status()
+    assert env.post(f"/api/upkeep/{furnace['id']}/undo").status_code == 400
+    assert env.post(f"/api/upkeep/{furnace['id']}/done", json={"due": iso(-2), "on": iso(-1)}).json() == {"due": iso(29)}
+    assert env.post(f"/api/upkeep/{furnace['id']}/done", json={"due": iso(29), "on": iso(1)}).status_code == 400
+    # A fixed schedule skips the dates it missed; a one-time job is finished for good.
+    assert env.post(f"/api/upkeep/{bins['id']}/done", json={"due": iso(-8)}).json() == {"due": iso(6)}
+    assert env.post(f"/api/upkeep/{gate['id']}/done", json={"due": iso(3)}).json() == {"due": None}
+
+    env.put(f"/api/upkeep/{bins['id']}", json={**new[1], "title": "Bins out", "due": iso(1)}).raise_for_status()
+    assert [(j["title"], j["due"]) for j in jobs()] == [("Bins out", iso(1)), ("Furnace filter", iso(29)), ("Fix the gate", None)]
+    env.delete(f"/api/upkeep/{gate['id']}").raise_for_status()
+    assert env.delete(f"/api/upkeep/{gate['id']}").status_code == 404 and len(jobs()) == 2
+    for bad in ({"title": " ", "due": iso(1)}, {"title": "x", "due": "soon"}, {"title": "x", "due": iso(1), "every": 0}):
+        assert env.post("/api/upkeep", json={"jobs": [bad]}).status_code == 422
+
+    # Reminders
+    assert env.post("/api/upkeep/reminders/test").status_code == 400
+    assert [p["name"] for p in env.get("/api/upkeep/phones").json()["phones"]] == ["alex phone", "jo phone"]
+    assert env.put("/api/upkeep/reminders", json={"phones": ["mobile_app_gone"], "hour": 9}).status_code == 404
+    env.put("/api/upkeep/reminders", json={"phones": ["mobile_app_jo_phone"], "hour": 8}).raise_for_status()
+    env.calls()
+    env.post("/api/upkeep/reminders/test").raise_for_status()
+    assert [c[0] for c in env.calls()] == ["notify.mobile_app_jo_phone"]
+
+
+def test_upkeep_dates_and_reminder_days(tmp_path):
+    code = """import asyncio
+from datetime import date, datetime, timedelta
+from panel import main, upkeep
+from panel.upkeep import step
+d = date(2027, 1, 31)
+assert (step(d, 1, "month"), step(d, 2, "month"), step(date(2028, 2, 29), 1, "year")) == (date(2027, 2, 28), date(2027, 3, 31), date(2029, 2, 28))
+assert step(date(2026, 12, 22), 3, "month") == date(2027, 3, 22)
+sent = []
+ok = True
+async def notify(m):
+    sent.append(m); return ok
+main.notify = notify
+u = main.upkeep
+u.add([{"title": "Filter", "due": "2027-01-10", "every": 1, "unit": "month", "count_from": "done", "lead": 3, "who": "", "notes": ""},
+       {"title": "Salt", "due": "2027-01-10", "every": 1, "unit": "month", "count_from": "done", "lead": 0, "who": "Jo", "notes": ""}])
+def day(n, h=9): return asyncio.run(main.remind(datetime(2027, 1, 1, h) + timedelta(n - 1)))
+assert not day(8)  # no phones picked
+u.phones = ["mobile_app_x"]
+assert not day(6) and not day(7, 8) and not day(7, 22)
+ok = False; assert not day(7)
+ok = True; assert day(7) and not day(7, 10) and not day(8)  # a failed try is repeated, a sent one isn't
+assert day(10) and not day(11) and not day(16) and day(17)
+assert sent[-3:] == ["Filter: due in 3 days", "Filter: due today\\nSalt: due today (Jo)", "Filter: 7 days overdue\\nSalt: 7 days overdue (Jo)"], sent
+u.finish(u.jobs[0], date(2027, 1, 17))
+again = upkeep.Upkeep()
+assert again.out() == u.out() and again.phones == ["mobile_app_x"] and again.jobs[0]["due"] == "2027-02-17"
+u.file.write_text("{half")
+assert upkeep.Upkeep().jobs == [] and u.file.with_suffix(".bad").exists()
+print("fine")"""
+    out = subprocess.run([sys.executable, "-c", code], cwd=run_panel.ROOT / "family_panel", capture_output=True, text=True,
+                         env={**__import__("os").environ, "DATA_DIR": str(tmp_path)})
+    assert out.stdout.strip() == "fine", out.stderr

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0
+- Upkeep: jobs around the house that come back, such as furnace filters, water filters and softener salt. Pick several at once from a list of ideas, or add your own.
+- Jobs show on the calendar on the day to finish them, and on Today in the week before. Marking one done sets its next date.
+- Optional reminders on the phones you pick.
+
 ## 0.3.0
 - Doorbell: when somebody rings, every open screen shows who's there, even over the slideshow.
 - House shows the picture from the last ring, with a Watch live button. Set the two doorbell entities on the Configuration tab.

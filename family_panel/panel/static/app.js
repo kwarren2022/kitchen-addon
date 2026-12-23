@@ -10,6 +10,7 @@ const TABS = {
   Today: "M4 11l8-7 8 7v9H4zM10 20v-6h4v6",
   Calendar: "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4",
   Chores: "M12 3l2.7 5.8 6.3.7-4.7 4.3 1.3 6.2L12 16.9 6.4 20l1.3-6.2L3 9.5l6.3-.7z",
+  Upkeep: "M14.5 6.5a4.5 4.5 0 015.6-2.8l-2.9 2.9 2.2 2.2 2.9-2.9a4.5 4.5 0 01-5.9 5.7L8 20a2.1 2.1 0 01-3-3l8.5-8.5a4.5 4.5 0 011-2z",
   House: "M9 14V5a3 3 0 016 0v9a5 5 0 11-6 0zM12 9v8",
 };
 const WEATHER = {
@@ -130,7 +131,7 @@ function connect() {
 
 // ---- pieces -----------------------------------------------------------------
 const people = () => [...new Map(S.calendars.map((c) => [c.name, c])).values()];
-const colorOf = (name) => (S.calendars.find((c) => c.name === name) || S.kids.find((k) => k.name === name) || {}).color || "#4A5058";
+const colorOf = (name) => name === UPKEEP ? UPKEEP_COLOR : (S.calendars.find((c) => c.name === name) || S.kids.find((k) => k.name === name) || {}).color || "#4A5058";
 function initials(name) {
   const clash = people().some((p) => p.name !== name && p.name[0].toLowerCase() === name[0].toLowerCase());
   return name[0].toUpperCase() + (clash ? name.slice(1, 2) : "");
@@ -387,6 +388,133 @@ function watchDoor(img, video, say) {
   return () => { on = false; stopVideo(); video.srcObject = null; };
 }
 
+// ---- upkeep: jobs around the house ---------------------------------------------
+const UPKEEP = "Upkeep", UPKEEP_COLOR = "#8a5a14";
+const UNITS = { day: "day", week: "week", month: "month", year: "year" };
+const every = (j) => !j.every ? "Just once" : j.every === 1 ? `Every ${j.unit}` : `Every ${j.every} ${j.unit}s`;
+const daysTo = (d) => Math.round((D(d) - D(S.today)) / 864e5);
+const niceDay = (s) => fmt(s, { month: "short", day: "numeric", ...(s.slice(0, 4) === S.today.slice(0, 4) ? {} : { year: "numeric" }) });
+function dueText(j) {
+  if (!j.due) return `Finished ${niceDay(j.done.at(-1))}`;
+  const n = daysTo(j.due);
+  return n < 0 ? `<strong class="late">${plural(-n, "day")} overdue</strong>` : n === 0 ? "<strong>Due today</strong>" : n === 1 ? "Due tomorrow" : n < 7 ? `Due ${fmt(j.due, { weekday: "long" })}` : `Due ${niceDay(j.due)}`;
+}
+const jobRow = (j) => `<div class="row job"><button class="grow" data-do="job" data-id="${j.id}"><b>${esc(j.title)}</b><small>${[dueText(j), j.every ? every(j) : "", esc(j.who)].filter(Boolean).join(" · ")}</small></button>
+  ${j.due ? `<button class="btn" data-do="jobdone" data-id="${j.id}" aria-label="${esc(j.title)} is done">Done</button>` : ""}</div>`;
+// On the calendar a job sits on its due date, or on today once it's late.
+const jobsOn = (d) => hidden.has(UPKEEP) ? [] : S.upkeep.jobs.filter((j) => j.due && (j.due < S.today ? S.today : j.due) === d);
+
+// Common jobs to pick from. A month means the season it belongs in; the rest are spread over the coming weekends.
+const IDEAS = {
+  "Filters and water": [["Change the furnace filter", 3, "month"], ["Change the fridge water filter", 6, "month"], ["Change the whole-house water filter", 3, "month"],
+    ["Change the under-sink water filter", 6, "month"], ["Add water softener salt", 1, "month"], ["Clean the range hood filter", 3, "month"], ["Change the humidifier pad", 1, "year", 10], ["Drain and flush the water heater", 1, "year"]],
+  Safety: [["Test smoke and CO alarms", 1, "month"], ["Change smoke and CO alarm batteries", 1, "year", 11], ["Check the fire extinguishers", 1, "year"], ["Clean the dryer vent", 1, "year"], ["Test the sump pump", 3, "month"], ["Test the GFCI outlets", 6, "month"]],
+  "Heating and cooling": [["Furnace tune-up", 1, "year", 9], ["Air conditioner tune-up", 1, "year", 4], ["Clean the vents and returns", 6, "month"]],
+  "Kitchen and laundry": [["Clean the dishwasher filter", 1, "month"], ["Clean the washing machine", 1, "month"], ["Clean the garbage disposal", 1, "month"], ["Deep clean the oven", 3, "month"], ["Vacuum the fridge coils", 6, "month"]],
+  Outside: [["Clean the gutters", 6, "month", 5], ["Shut off outdoor faucets for winter", 1, "year", 10], ["Blow out the sprinklers", 1, "year", 10], ["Service the mower", 1, "year", 3], ["Check caulk around windows and doors", 1, "year", 9], ["Pump the septic tank", 3, "year"]],
+  "Around the house": [["Rotate the mattresses", 6, "month"], ["Wash the windows", 6, "month", 4], ["Change the car's oil", 6, "month"], ["Rotate the car's tires", 6, "month"]],
+};
+const ALL_IDEAS = Object.values(IDEAS).flat();
+function firstDue(ideas) {
+  let n = 0;
+  return ideas.map(([, , , m]) => {
+    if (m) { const y = +S.today.slice(0, 4), d = `${y}-${String(m).padStart(2, "0")}-01`; return d > S.today ? d : `${y + 1}${d.slice(4)}`; }
+    const saturday = addDays(S.today, (6 - D(S.today).getUTCDay() + 7) % 7 || 7);
+    return addDays(saturday, 7 * Math.floor(n++ / 2));  // two a weekend, so they don't all land at once
+  });
+}
+function ideasSheet(before = []) {
+  const have = new Set(S.upkeep.jobs.map((j) => j.title.toLowerCase()));
+  open(`<form class="ideas"><h1>Pick jobs to add</h1><p class="muted">Tick everything that fits your house. You choose the dates next.</p>
+    ${Object.entries(IDEAS).map(([group, list]) => `<h3>${group}</h3>${list.map((x) => { const had = have.has(x[0].toLowerCase()); return `<label class="check"><input type="checkbox" value="${ALL_IDEAS.indexOf(x)}" ${had ? "disabled" : before.includes(x) ? "checked" : ""}><span class="grow">${x[0]}<small>${had ? "Already on your list" : every({ every: x[1], unit: x[2] })}</small></span></label>`; }).join("")}`).join("")}
+    <div class="btns foot"><button type="button" class="btn" data-do="close">Cancel</button><button class="btn go" disabled>Next</button></div></form>`);
+  const f = $("form", sheet), go = $(".go", f), ticked = () => [...f.querySelectorAll("input:checked")].map((i) => ALL_IDEAS[+i.value]);
+  sheet.scrollTop = 0;
+  const count = () => { const n = ticked().length; go.disabled = !n; go.textContent = n ? `Next: ${plural(n, "job")}` : "Next"; };
+  f.addEventListener("change", count);
+  count();
+  f.addEventListener("submit", (e) => { e.preventDefault(); ideaDates(ticked()); });
+}
+function ideaDates(ideas) {
+  const due = firstDue(ideas);
+  open(`<form class="ideas"><h1>When is each one next due?</h1><p class="muted">These are suggestions, spread out so they don't all land at once. Change any you know.</p>
+    ${ideas.map((x, i) => `<div class="pick2"><b>${x[0]}</b><label>First due<input type="date" name="due" required min="${S.today}" value="${due[i]}"></label>
+      <div class="pair"><label>Every<input type="number" name="every" required min="1" max="999" inputmode="numeric" value="${x[1]}"></label><label>&nbsp;<select name="unit" aria-label="Days, weeks, months or years">${unitOptions(x[2])}</select></label></div></div>`).join("")}
+    <p class="error" hidden></p><div class="btns foot"><button type="button" class="btn" data-back>Back</button><button class="btn go">Add ${plural(ideas.length, "job")}</button></div></form>`);
+  sheet.scrollTop = 0;
+  $("[data-back]", sheet).addEventListener("click", () => ideasSheet(ideas));
+  submitForm(async (f) => {
+    const all = (n) => [...f.querySelectorAll(`[name=${n}]`)].map((x) => x.value), [d, n, u] = [all("due"), all("every"), all("unit")];
+    await api("POST", "api/upkeep", { jobs: ideas.map((x, i) => ({ title: x[0], due: d[i], every: +n[i], unit: u[i] })) });
+    sheet.close(); toast(`Added ${plural(ideas.length, "job")}`); refresh(false);
+  });
+}
+const unitOptions = (now) => Object.keys(UNITS).map((u) => `<option value="${u}" ${u === now ? "selected" : ""}>${u}s</option>`).join("");
+function submitForm(work) {
+  $("form", sheet).addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = e.target, err = $(".error", f), b = e.submitter || $(".go", f);
+    b.disabled = true; err.hidden = true;
+    try { await work(f, b); } catch (x) { err.textContent = x.message; err.hidden = false; err.scrollIntoView({ block: "nearest" }); }
+    b.disabled = false;
+  });
+}
+function jobForm(j, start = S.today) {
+  const names = [...new Set([...S.kids.map((k) => k.name), ...people().map((p) => p.name), j?.who].filter(Boolean))];
+  open(`<form><h1>${j ? "Change job" : "Add a job"}</h1>
+    <label>What needs doing<input name="title" required maxlength="100" value="${esc(j?.title)}" autocomplete="off"></label>
+    <label>Finish by<input type="date" name="due" required value="${j?.due || start}"></label>
+    <label class="check"><input type="checkbox" name="repeats" ${!j || j.every ? "checked" : ""}>It comes back</label>
+    <div data-repeat><div class="pair"><label>Every<input type="number" name="every" min="1" max="999" inputmode="numeric" value="${j?.every || 3}"></label>
+      <label>&nbsp;<select name="unit" aria-label="Days, weeks, months or years">${unitOptions(j?.unit || "month")}</select></label></div>
+      <label>Count the next date from<select name="count_from"><option value="done">The day it was done</option><option value="due" ${j?.count_from === "due" ? "selected" : ""}>The date it was due</option></select></label></div>
+    <label>Who<select name="who"><option value="">Anyone</option>${names.map((n) => `<option ${n === j?.who ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
+    <label>First reminder<select name="lead">${[[0, "On the day"], [1, "1 day before"], [3, "3 days before"], [7, "1 week before"], [14, "2 weeks before"]].map(([v, t]) => `<option value="${v}" ${v === (j?.lead ?? 0) ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+    <label>Notes<textarea name="notes" rows="2" maxlength="1000" placeholder="Filter size, brand, where to buy it">${esc(j?.notes)}</textarea></label>
+    <p class="error" hidden></p>
+    <div class="btns"><button type="button" class="btn" data-do="close">Cancel</button>${j ? "" : '<button class="btn wide" value="more">Save, add another</button>'}<button class="btn go">Save</button></div></form>`);
+  const f = $("form", sheet), sync = () => { $("[data-repeat]", f).hidden = !f.repeats.checked; f.every.required = f.repeats.checked; };
+  f.addEventListener("change", sync);
+  sync();
+  // Enter should save, not press "add another", which comes first in the form.
+  f.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches("input")) { e.preventDefault(); f.requestSubmit($(".go", f)); } });
+  submitForm(async (_, b) => {
+    const job = { title: f.title.value, due: f.due.value, every: f.repeats.checked ? +f.every.value : null, unit: f.unit.value, count_from: f.count_from.value, who: f.who.value, lead: +f.lead.value, notes: f.notes.value };
+    if (j) await api("PUT", `api/upkeep/${j.id}`, job); else await api("POST", "api/upkeep", { jobs: [job] });
+    toast(j ? "Saved" : `Added ${job.title.trim()}`);
+    refresh(false);
+    if (b.value !== "more") return sheet.close();
+    f.title.value = f.notes.value = "";
+    sheet.scrollTop = 0; f.title.focus();
+  });
+}
+function jobSheet(j) {
+  const last = j.done.at(-1);
+  open(`<h1>${esc(j.title)}</h1><p>${dueText(j)}${j.due && Math.abs(daysTo(j.due)) < 7 ? ` · ${longDay(j.due)}` : ""}<br>${every(j)}${j.who ? ` · ${esc(j.who)}` : ""}</p>
+    ${j.notes ? `<p style="white-space:pre-wrap">${esc(j.notes)}</p>` : ""}
+    ${last ? `<div class="row"><span class="grow"><b>Last done ${niceDay(last)}</b>${j.done.length > 1 ? `<small>Before that: ${j.done.slice(0, -1).reverse().map(niceDay).join(", ")}</small>` : ""}</span><button class="btn" data-do="jobundo" data-id="${j.id}">Undo</button></div>` : ""}
+    ${j.due ? `<label>Finished on<input type="date" id="done-on" max="${S.today}" value="${S.today}"></label>
+    <div class="btns"><button class="btn go" data-do="jobdone" data-id="${j.id}">Mark done</button></div>` : ""}
+    <div class="btns"><button class="btn danger" data-do="jobask" data-id="${j.id}">Delete</button><button class="btn" data-do="jobedit" data-id="${j.id}">Change</button><button class="btn" data-do="close">Close</button></div>`);
+}
+async function remindSheet() {
+  open('<h1>Phone reminders</h1><p class="muted">Loading…</p>', true);
+  const out = await attempt(() => api("GET", "api/upkeep/phones"));
+  if (!out) return sheet.close();
+  const on = new Set(S.upkeep.phones), hour = (h) => `${h % 12 || 12} ${h < 12 ? "AM" : "PM"}`;
+  open(`<form><h1>Phone reminders</h1><p>Picked phones get one message on days when a job is due, and again each week it stays overdue.</p>
+    ${out.phones.map((p) => `<label class="check"><input type="checkbox" name="phone" value="${esc(p.id)}" ${on.has(p.id) ? "checked" : ""}><span class="grow">${esc(p.name)}</span></label>`).join("") || '<p class="warn">No phones found. Sign in to the Home Assistant app on a phone first.</p>'}
+    <label>Send at<select name="hour">${[...Array(15)].map((_, i) => i + 6).map((h) => `<option value="${h}" ${h === S.upkeep.hour ? "selected" : ""}>${hour(h)}</option>`).join("")}</select></label>
+    <p class="error" hidden></p><div class="btns"><button type="button" class="btn" data-do="close">Cancel</button><button class="btn wide" value="test">Save and send a test</button><button class="btn go">Save</button></div></form>`);
+  submitForm(async (f, b) => {
+    const phones = [...f.querySelectorAll("[name=phone]:checked")].map((x) => x.value);
+    await api("PUT", "api/upkeep/reminders", { phones, hour: +f.hour.value });
+    refresh(false);
+    if (b.value === "test") { await api("POST", "api/upkeep/reminders/test"); return toast("Test sent"); }
+    sheet.close(); toast(phones.length ? "Reminders are on" : "Reminders are off");
+  });
+}
+
 // ---- screens ----------------------------------------------------------------
 const VIEWS = {
   Today() {
@@ -398,11 +526,12 @@ const VIEWS = {
       return `<button class="row" data-do="tab" data-tab="Chores"><span class="grow">${kidHead(k)}<small>${left.length ? `${left.length} left: ${esc(left.map((c) => c.name).join(", "))}` : k.chores.length ? "All done!" : "No chores set up"}</small></span></button>`;
     }).join("");
     const next = soon ? nextUp(onDay(soon.events, S.today)) : "";
+    const due = S.upkeep.jobs.filter((j) => j.due && daysTo(j.due) <= 7), jobs = due.length ? `<h2 class="gap">Upkeep this week</h2>${due.slice(0, 5).map(jobRow).join("")}${due.length > 5 ? `<button class="row" data-do="tab" data-tab="Upkeep"><b>${due.length - 5} more ›</b></button>` : ""}` : "";
     return `${band()}
     <div class="cols two three">
       <section>${next}<h2>Coming up</h2>${problems(soon)}
         ${soon ? list.map(([d, e]) => `<h3>${dayName(d)}</h3>${e.map(eventRow).join("") || '<p class="muted">Nothing planned.</p>'}`).join("") : '<p class="muted">Loading…</p>'}</section>
-      ${S.kids.length ? `<section><h2>Chores left today</h2>${kids}</section>` : ""}
+      ${S.kids.length || jobs ? `<section>${S.kids.length ? `<h2>Chores left today</h2>${kids}` : ""}${jobs}</section>` : ""}
       <section><h2>Want to cook</h2>${mealsView()}${houseLine()}</section>
     </div>`;
   },
@@ -412,10 +541,11 @@ const VIEWS = {
     const weeks = Math.ceil((D(month + "-01").getUTCDay() + new Date(Date.UTC(+month.slice(0, 4), +month.slice(5), 0)).getUTCDate()) / 7);
     let cells = "";
     for (let i = 0; i < weeks * 7; i++) {
-      const d = addDays(first, i), ev = onDay(data?.events, d);
+      const d = addDays(first, i), todo = jobsOn(d), ev = [...todo.map((j) => ({ title: j.title, people: [UPKEEP] })), ...onDay(data?.events, d)];
       const names = [...new Set(ev.flatMap((e) => e.people))].filter((p) => !hidden.has(p));
+      const only = ev.length - todo.length;
       cells += `<button data-do="day" data-day="${d}" class="${d.slice(0, 7) === month ? "" : "out"} ${d === S.today ? "now" : ""} ${d === day ? "sel" : ""}"
-        aria-label="${longDay(d)}, ${plural(ev.length, "event")}" ${d === day ? 'aria-current="date"' : ""}>${+d.slice(8)}
+        aria-label="${longDay(d)}, ${plural(only, "event")}${todo.length ? `, ${plural(todo.length, "job")} due` : ""}" ${d === day ? 'aria-current="date"' : ""}>${+d.slice(8)}
         <span class="pips">${names.map((p) => `<i style="--c:${esc(colorOf(p))}"></i>`).join("")}</span>
         ${ev.slice(0, 2).map((e) => `<em style="--c:${esc(colorOf(e.people[0]))}">${esc(e.title)}</em>`).join("")}${ev.length > 2 ? `<em style="--c:transparent">+${ev.length - 2} more</em>` : ""}</button>`;
     }
@@ -425,10 +555,10 @@ const VIEWS = {
         <button class="btn" data-do="today">Today</button>
         <button class="btn" data-do="month" data-n="1" aria-label="Next month">›</button></header>
       ${problems(data)}
-      <div class="chips">${people().map((p) => `<button class="chip" data-do="person" data-name="${esc(p.name)}" aria-pressed="${!hidden.has(p.name)}">${dot(p.name)}${esc(p.name)}</button>`).join("")}</div>
+      <div class="chips">${people().map((p) => `<button class="chip" data-do="person" data-name="${esc(p.name)}" aria-pressed="${!hidden.has(p.name)}">${dot(p.name)}${esc(p.name)}</button>`).join("")}${S.upkeep.jobs.length ? `<button class="chip" data-do="person" data-name="${UPKEEP}" aria-pressed="${!hidden.has(UPKEEP)}"><span class="dot" style="--c:${UPKEEP_COLOR}" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="${TABS.Upkeep}"/></svg></span>${UPKEEP}</button>` : ""}</div>
       <div class="cols calw"><div class="cal">${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((x) => `<span>${x}</span>`).join("")}${cells}</div>
-      <section><h2>${longDay(day)}</h2>${data ? chosen.map(eventRow).join("") || '<p class="muted">Nothing planned.</p>' : '<p class="muted">Loading…</p>'}
-        ${S.calendars.some((c) => c.features & 1) ? '<div class="btns"><button class="btn go" data-do="add">Add event</button></div>' : ""}</section></div>`;
+      <section><h2>${longDay(day)}</h2>${jobsOn(day).map(jobRow).join("")}${data ? chosen.map(eventRow).join("") || (jobsOn(day).length ? "" : '<p class="muted">Nothing planned.</p>') : '<p class="muted">Loading…</p>'}
+        <div class="btns">${S.calendars.some((c) => c.features & 1) ? '<button class="btn go" data-do="add">Add event</button>' : ""}<button class="btn" data-do="jobadd" data-day="${day}">Add job</button></div></section></div>`;
   },
 
   Chores() {
@@ -446,6 +576,18 @@ const VIEWS = {
           return `<div class="row"><span class="grow"><b>${esc(r.name)}</b><small>${short > 0 ? `${short} more to go` : S.parent ? "Ready" : "Ready. Ask a grown-up"}</small></span>
             ${short <= 0 && S.parent ? `<button class="btn go" data-do="redeem" data-kid="${esc(k.id)}" data-i="${i}">Spend ${r.stars} ★</button>` : `<span class="pts ${short > 0 ? "dim" : ""}">${r.stars} ★</span>`}</div>`;
         }).join("")}</section>`; }).join("")}</div>`;
+  },
+
+  Upkeep() {
+    const { jobs, phones } = S.upkeep, open = jobs.filter((j) => j.due), n = (j) => daysTo(j.due);
+    const once = jobs.filter((j) => !j.due).sort((a, b) => b.done.at(-1).localeCompare(a.done.at(-1))).slice(0, 10);
+    const part = (title, list) => list.length ? `<h2 class="gap">${title}</h2>${list.map(jobRow).join("")}` : "";
+    const late = open.filter((j) => n(j) < 0), now = open.filter((j) => n(j) >= 0 && n(j) <= 30), later = open.filter((j) => n(j) > 30);
+    return `<header><h1>Upkeep</h1></header>
+      <div class="btns tools"><button class="btn ${jobs.length ? "go" : ""}" data-do="jobadd">Add a job</button><button class="btn ${jobs.length ? "" : "go"}" data-do="ideas">Pick from ideas</button><button class="btn" data-do="remind">Reminders: ${phones.length ? plural(phones.length, "phone") : "off"}</button></div>
+      ${jobs.length ? `<div class="cols two"><section>${part("Overdue", late)}${part("Next 30 days", now) || (late.length ? "" : '<p class="muted">Nothing due in the next 30 days.</p>')}</section>
+        <section>${part("Later", later)}${part("Finished", once)}</section></div>`
+      : '<p>Keep track of filters, softener salt, gutters and anything else that comes back. Each job shows on the calendar on the day it should be finished, and moves to its next date when you mark it done.</p>'}`;
   },
 
   House() {
@@ -714,6 +856,7 @@ function goTo(path) {  // move Home Assistant itself to another sidebar page
 }
 
 // ---- taps -------------------------------------------------------------------
+const findJob = (id) => S.upkeep.jobs.find((j) => j.id === id);
 const ACT = {
   tab: (d) => { tab = d.tab; choosing = false; picked.clear(); history.replaceState(null, "", "#" + tab); scrollTo(0, 0); draw(); if (tab === "Calendar") refresh(); },
   close: () => sheet.close(),
@@ -797,6 +940,24 @@ const ACT = {
     };
     return S.parent ? go() : pinSheet(go);
   },
+  ideas: () => ideasSheet(),
+  remind: () => remindSheet(),
+  jobadd: (d) => jobForm(null, d.day),
+  job: (d) => { const j = findJob(d.id); if (j) jobSheet(j); },
+  jobedit: (d) => { const j = findJob(d.id); if (j) jobForm(j); },
+  jobdone: async (d, b) => {
+    const j = findJob(d.id), on = sheet.open && $("#done-on", sheet)?.value || null;
+    if (!j) return;
+    b.disabled = true;
+    const out = await attempt(() => api("POST", `api/upkeep/${j.id}/done`, { due: j.due, on }));
+    if (out) { sheet.close(); toast(out.due ? `Done. Next due ${niceDay(out.due)}.` : "Done"); }
+    b.disabled = false;
+    refresh(false);
+  },
+  jobundo: async (d) => { if (await attempt(() => api("POST", `api/upkeep/${d.id}/undo`))) { sheet.close(); toast("Put back"); refresh(false); } },
+  jobask: (d) => { const j = findJob(d.id); if (j) open(`<h1>Delete ${esc(j.title)}?</h1><p>${j.every ? "It won't come back, and its history goes too." : "This can't be undone."}</p>
+    <div class="btns"><button class="btn" data-do="close">Keep</button><button class="btn danger" data-do="jobdelete" data-id="${j.id}">Delete</button></div>`, true); },
+  jobdelete: async (d) => { if (await attempt(() => api("DELETE", `api/upkeep/${d.id}`))) { sheet.close(); toast("Deleted"); refresh(false); } },
   meal: (d) => mealSheet(meals.recipes.find((r) => r.id === +d.id)),
   cooked: async (d, b) => { b.disabled = true; if (await attempt(() => api("POST", `api/meals/${d.id}/cooked`))) { sheet.close(); refresh(); } else b.disabled = false; },
 };

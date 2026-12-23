@@ -172,6 +172,8 @@ async def ws(sock: WebSocket):
             try:
                 if m["type"] == "get_config":
                     result = {"time_zone": str(TZ)}
+                elif m["type"] == "get_services":
+                    result = {"notify": {"mobile_app_alex_phone": {}, "mobile_app_jo_phone": {}, "persistent_notification": {}}, "light": {}}
                 elif m["type"] == "subscribe_entities":
                     mine = (sock, m["id"])
                     clients.append(mine)

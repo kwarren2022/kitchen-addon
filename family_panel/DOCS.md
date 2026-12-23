@@ -68,6 +68,16 @@ ring, and **Watch live** opens the camera at any time, for up to five minutes.
 Screens whose browser can't play live video get a new picture every couple of seconds instead. There is no sound, and
 no talking back; use the doorbell's own app for that.
 
+## Upkeep
+
+**Upkeep** keeps track of jobs that come back. **Pick from ideas** adds several common ones at once, and **Add a job**
+makes your own, repeating or just once. Each job shows on this app's calendar on the day to finish it, stays on today
+while it's overdue, and moves to its next date when you tap **Done**. Tap a job to see when it was last done, use an
+earlier date, or undo. The jobs stay in this app, so they don't appear in Google Calendar or the iPhone Calendar app.
+
+**Reminders** picks which phones get a message, and when. Phones appear there once they're signed in to the Home
+Assistant app with notifications allowed.
+
 ## Meals
 
 Tap **Want to cook** on a recipe in Kitchen List and it shows here. **Cooked it** takes it off both.
