@@ -53,6 +53,7 @@ STATES = {
     "switch.gazebo": ("on", {}), "switch.night": ("off", {}), "switch.secret": ("off", {}), "switch.shed": ("off", {}),
     "media_player.kitchen": ("playing", {"media_title": "Holiday mix", "volume_level": 0.4}), "media_player.yard": ("off", {}),
     "binary_sensor.internet": ("on", {}),
+    "camera.front": ("idle", {}), "camera.side": ("idle", {}), "camera.shed": ("unavailable", {}), "camera.secret": ("idle", {}),
     "camera.door": ("idle", {}), "event.door": ("2026-01-01T12:00:00.000+00:00", {"event_type": "ring"}),
     "binary_sensor.door": ("off", {}),
     **{c: ("off", {"supported_features": 3 if c == "calendar.google" else 7}) for c in CALS},
@@ -65,6 +66,7 @@ POINTS = {"input_boolean.chore_sam_dishwasher": 5, "input_boolean.chore_sam_bed"
 OPTIONS = {
     "climate": "climate.thermostat", "internet": "binary_sensor.internet", "idle_minutes": 0,
     "doorbell_camera": "camera.door", "doorbell_ring": "event.door",
+    "cameras": [{"entity": "camera.front", "name": "Front yard", "wide": True}, {"entity": "camera.side", "name": "Driveway"}, {"entity": "camera.shed", "name": "Shed"}],
     "calendars": [{"entity": "calendar.sam", "name": "Sam"}, {"entity": "calendar.alex", "name": "Alex", "person": "person.alex"},
                   {"entity": "calendar.rex", "name": "Pets"}, {"entity": "calendar.house", "name": "Home", "color": "#4A5058"},
                   {"entity": "calendar.google", "name": "Jo", "person": "person.jo"}, {"entity": "calendar.gone", "name": "Kim"}],
@@ -223,7 +225,7 @@ async def camera(eid: str):
     if STATES[eid][0] == "unavailable":
         return Response(status_code=500)
     calls.append(["camera_proxy", eid, {}])
-    pic = Image.new("RGB", (1280, 960), "#31473c")
+    pic = Image.new("RGB", (704, 480) if eid == "camera.front" else (1280, 960), "#31473c")
     draw = ImageDraw.Draw(pic)
     draw.rectangle((0, 620, 1280, 960), fill="#6d7a70")
     draw.rectangle((520, 300, 760, 900), fill="#b5552e")

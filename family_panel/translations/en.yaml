@@ -26,6 +26,9 @@ configuration:
   doorbell_ring:
     name: Doorbell button
     description: What changes when somebody rings, such as event.doorbell_doorbell or a binary sensor.
+  cameras:
+    name: Cameras
+    description: Camera entities to show under House > Cameras. Turn on wide for a camera whose picture looks squeezed, to stretch it to 16:9.
   calendars:
     name: Calendars
     description: One per person. Calendars with the same name share a color and a button. Color is optional, such as "#6B5FC4". Person is optional, such as person.sam, and shows who is home.

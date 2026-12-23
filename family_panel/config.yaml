@@ -1,5 +1,5 @@
 name: Family Panel
-version: "0.5.0"
+version: "0.6.0"
 slug: family_panel
 description: Calendar, chores, meals and house controls on one screen
 url: https://github.com/kwarren2022/kitchen-addon
@@ -27,6 +27,7 @@ options:
   idle_minutes: 0
   doorbell_camera: ""
   doorbell_ring: ""
+  cameras: []
   calendars: []
   kids: []
   rewards:
@@ -50,6 +51,10 @@ schema:
   idle_minutes: int(0,240)?
   doorbell_camera: str?
   doorbell_ring: str?
+  cameras:
+    - entity: str
+      name: str
+      wide: bool?
   calendars:
     - entity: str
       name: str

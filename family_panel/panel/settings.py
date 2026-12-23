@@ -13,7 +13,7 @@ COLORS = ["#6B5FC4", "#23806b", "#b5552e", "#96620f", "#4a7492", "#9B5F94", "#4A
 DEFAULTS = {
     "weather": "weather.home", "climate": "", "internet": "", "reward_claims": "todo.reward_claims",
     "chore_automation": "automation.chore_points_ledger", "kitchen_list_url": "", "idle_minutes": 0,
-    "doorbell_camera": "", "doorbell_ring": "",
+    "doorbell_camera": "", "doorbell_ring": "", "cameras": [],
     "calendars": [], "kids": [], "rewards": [], "temperatures": [], "lights": [], "night_lights": [], "speakers": [],
 }
 

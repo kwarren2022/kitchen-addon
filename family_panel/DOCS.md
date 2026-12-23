@@ -33,6 +33,10 @@ night_lights:               # optional: buttons on the dim night clock
 speakers:
   - entity: media_player.kitchen
     name: Kitchen
+cameras:                    # optional
+  - entity: camera.driveway
+    name: Driveway
+    wide: true              # only if its picture looks squeezed
 doorbell_camera: camera.doorbell            # optional
 doorbell_ring: event.doorbell_doorbell      # optional: opens the picture on a ring
 ```
@@ -64,6 +68,14 @@ nothing; **Exit** brings the panel back.
 
 To delete one, tap it on the Photos page and choose **Delete**. For several, choose **Delete photos** and tap each one.
 Deleting needs the grown-up PIN, and never touches the copies on your phone or in iCloud.
+
+## Cameras
+
+**House → Cameras** shows a picture from each of the `cameras`, renewed about every ten seconds while the page is open.
+Tap one to watch it live for up to five minutes. There is no sound. Everybody who can open Family can watch them.
+
+Any camera entity in Home Assistant works. For a security recorder, use each camera's smaller second stream (H.264), which
+is easier on the tablet. Many recorders squeeze that stream; `wide: true` stretches it back to 16:9.
 
 ## Doorbell
 

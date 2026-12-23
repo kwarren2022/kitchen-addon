@@ -22,7 +22,7 @@ const REPEATS = { "": "Doesn't repeat", DAILY: "Every day", WEEKLY: "Every week"
 
 let S = null;                       // /api/state
 let meals = null, mealsError = "", sky = null;
-let tab = [...Object.keys(TABS), "Photos"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "Today";
+let tab = [...Object.keys(TABS), "Photos", "Cameras"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "Today";
 let month = "", day = "";           // "2026-12", "2026-12-22"
 let hidden = new Set(JSON.parse(localStorage.getItem("fp-hidden") || "[]"));
 const loaded = { soon: null, month: null };  // {key, events, problems}
@@ -314,16 +314,17 @@ const rangAt = (ms) => {
   const d = new Intl.DateTimeFormat("en-CA", { timeZone: S.time_zone || undefined, year: "numeric", month: "2-digit", day: "2-digit" }).format(ms);
   return `${d === S.today ? "Today" : d === addDays(S.today, -1) ? "Yesterday" : fmt(d, { month: "short", day: "numeric" })} at ${at(ms)}`;
 };
-function openDoor(rang = 0) {
+function openDoor(rang = 0, cam = null) {
   if (rang) answered = rang;
   const again = !idle.hidden && asked;  // go back to a slideshow somebody started
   if (!idle.hidden) wake();
   stopLive?.();
-  door.innerHTML = `<div class="view"><img alt="What the doorbell sees"><video muted autoplay playsinline hidden aria-label="Live doorbell video"></video></div>
-    <div class="foot"><div class="grow"><h1 id="door-title">${rang ? "Someone's at the door" : "Front door"}</h1><p role="status">Connecting…</p></div>
+  door.innerHTML = `<div class="view"><img alt="What the camera sees"><video muted autoplay playsinline hidden aria-label="Live video"></video></div>
+    <div class="foot"><div class="grow"><h1 id="door-title">${rang ? "Someone's at the door" : cam ? esc(cam.name) : "Front door"}</h1><p role="status">Connecting…</p></div>
     <button class="btn" data-do="closedoor">Close</button></div>`;
+  door.className = cam?.wide ? "wide" : "";
   if (!door.open) door.showModal();
-  stopLive = watchDoor($("img", door), $("video", door), (text) => { $("p", door).textContent = (rang ? `Rang at ${at(rang)}. ` : "") + text; });
+  stopLive = watchDoor($("img", door), $("video", door), (text) => { $("p", door).textContent = (rang ? `Rang at ${at(rang)}. ` : "") + text; }, cam ? `cameras/${encodeURIComponent(cam.id)}` : "doorbell");
   door.dataset.again = again ? "1" : "";
   clearTimeout(doorTimer);
   doorTimer = setTimeout(closeDoor, rang ? 60000 : 300000);
@@ -337,23 +338,24 @@ function closeDoor() {
   if (door.open) door.close();
   door.innerHTML = "";
   if (door.dataset.again && !document.hidden) showIdle(true);
+  else watchTiles();
 }
 door.addEventListener("close", () => { if (!door.open) closeDoor(); });  // Esc or the back gesture
-document.addEventListener("visibilitychange", () => { if (document.hidden) closeDoor(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) closeDoor(); else watchTiles(); });
 
-function watchDoor(img, video, say) {
+function watchDoor(img, video, say, from) {
   let on = true, playing = false, pc = null, sock = null, misses = 0;
   const stopVideo = () => { pc?.close(); sock?.close(); pc = sock = null; };
   const pictures = async () => {
     while (on && !playing) {
       const next = new Image(), began = Date.now();
-      next.src = `api/doorbell/now?t=${began}`;
+      next.src = `api/${from}/now?t=${began}`;
       try {
         await next.decode();
         if (!on || playing) return;
         img.src = next.src; misses = 0;
         say(pc ? "Starting live video…" : "New picture every few seconds");
-      } catch { if (on && !playing && ++misses > 2) say("The doorbell isn't answering. Still trying…"); }
+      } catch { if (on && !playing && ++misses > 2) say(`The ${from === "doorbell" ? from : "camera"} isn't answering. Still trying…`); }
       await new Promise((r) => setTimeout(r, Math.max(300, 2000 - (Date.now() - began))));
     }
   };
@@ -368,7 +370,7 @@ function watchDoor(img, video, say) {
     if (on && was) pictures();
   };
   if (window.RTCPeerConnection) {
-    const url = new URL("ws/doorbell", location.href);
+    const url = new URL(`ws/${from}`, location.href);
     url.protocol = url.protocol.replace("http", "ws");
     url.hash = "";
     sock = new WebSocket(url);
@@ -402,6 +404,26 @@ function watchDoor(img, video, say) {
   }
   pictures();
   return () => { on = false; stopVideo(); video.srcObject = null; };
+}
+
+// ---- cameras ------------------------------------------------------------------
+// Each picture on the Cameras page renews itself while the page is in view, so one slow camera doesn't hold up the rest.
+const tiling = new Set();
+const tilesShown = () => tab === "Cameras" && !document.hidden && idle.hidden && !door.open;
+const tileOf = (id) => [...document.querySelectorAll(".cams [data-do=cam]")].find((b) => b.dataset.id === id);
+function watchTiles() {
+  if (!S || !tilesShown()) return;
+  for (const c of S.cameras) if (c.online && !tiling.has(c.id)) { tiling.add(c.id); renewTile(c.id).finally(() => tiling.delete(c.id)); }
+}
+async function renewTile(id) {
+  while (tilesShown() && tileOf(id)) {
+    const next = Object.assign(new Image(), { alt: "", src: `api/cameras/${encodeURIComponent(id)}/now?t=${Date.now()}` });
+    const ok = await next.decode().then(() => true, () => false), tile = tileOf(id);
+    if (!tile) return;
+    if (ok) $(".shot", tile).replaceChildren(next);
+    $("small", tile).textContent = ok ? "Tap to watch live" : "Not answering. Still trying…";
+    for (let i = 0; i < 20 && tilesShown() && tileOf(id) === tile; i++) await new Promise((r) => setTimeout(r, 500));
+  }
 }
 
 // ---- upkeep: jobs around the house ---------------------------------------------
@@ -620,7 +642,8 @@ const VIEWS = {
     const b = S.doorbell;
     const bell = b ? `<h2>Front door</h2><button class="doorcard" data-do="watch">${b.picture ? `<img alt="Who rang last" width="1280" height="960" src="api/doorbell/ring?v=${b.picture}">` : ""}
       <span class="row"><span class="grow"><b>${b.rang ? `Last ring: ${rangAt(b.rang)}` : "Nobody has rung yet"}</b><small>${b.online ? "Tap to see the camera now" : "The doorbell is offline"}</small></span><span class="btn">Watch live</span></span></button>` : "";
-    const lights = S.lights.length || bell ? `<section>${bell}${S.lights.length ? `<h2${bell ? ' class="gap"' : ""}>Lights</h2>` : ""}${S.lights.map((l) => l.state == null ? `<div class="row"><b class="grow">${esc(l.name)}</b><small>Offline</small></div>`
+    const cams = S.cameras.length ? `<button class="row" data-do="tab" data-tab="Cameras"><span class="grow"><b>Cameras</b><small>${esc(S.cameras.map((x) => x.name).join(", "))}</small></span><b>Open ›</b></button>` : "";
+    const lights = S.lights.length || bell || cams ? `<section>${bell}${cams}${S.lights.length ? `<h2${bell || cams ? ' class="gap"' : ""}>Lights</h2>` : ""}${S.lights.map((l) => l.state == null ? `<div class="row"><b class="grow">${esc(l.name)}</b><small>Offline</small></div>`
       : `<button class="row ${l.state === "on" ? "on" : ""}" role="switch" aria-checked="${l.state === "on"}" data-do="light" data-id="${esc(l.id)}"><b class="grow">${esc(l.name)}</b><span class="sw"></span></button>`).join("")}</section>` : "";
     const slides = `<h2 class="gap">Photos</h2><button class="row" data-do="tab" data-tab="Photos"><span class="grow"><b>Slideshow</b><small>${S.photos.count ? plural(S.photos.count, "photo") : "Add photos to show when nobody's using the panel"}</small></span><b>Open ›</b></button>`;
     const speakers = S.speakers.length ? `<h2>Speakers</h2>${S.speakers.map((s) => {
@@ -631,6 +654,13 @@ const VIEWS = {
     }).join("")}` : "";
     return `<header><h1>House</h1>${S.internet ? `<span class="aside">Internet is ${S.internet === "on" ? "up" : "down"}</span>` : ""}</header>
       <div class="cols two three">${thermostat || temps ? `<section>${thermostat}${temps}</section>` : ""}${lights}<section>${speakers}${slides}</section></div>`;
+  },
+
+  Cameras() {
+    return `<header><h1>Cameras</h1><button class="btn" data-do="tab" data-tab="House">‹ House</button></header>
+      ${S.cameras.length ? `<div class="cams">${S.cameras.map((c) => `<button class="doorcard ${c.wide ? "wide" : ""}" data-do="cam" data-id="${esc(c.id)}" ${c.online ? "" : "disabled"}><span class="shot"></span>
+        <span class="row"><span class="grow"><b>${esc(c.name)}</b><small>${c.online ? "Getting a picture…" : "Offline"}</small></span></span></button>`).join("")}</div>`
+      : "<p>No cameras yet. List them on this app's Configuration tab.</p>"}`;
   },
 
   Photos() {
@@ -718,8 +748,9 @@ function draw() {
     showPicked();
     if (album.rev !== S.photos.rev) loadAlbum().then(() => { if (album.rev === S.photos.rev) draw(); }, (e) => toast(e.message));
   }
+  watchTiles();
   drawKeys();
-  const at = tab === "Photos" ? "House" : tab;
+  const at = tab === "Photos" || tab === "Cameras" ? "House" : tab;
   if ($("#nav").dataset.tab !== at) {
     $("#nav").dataset.tab = at;
     $("#nav").innerHTML = Object.entries(TABS).map(([t, d]) => `<button data-do="tab" data-tab="${t}" ${t === at ? 'aria-current="page"' : ""}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>${t}</button>`).join("");
@@ -878,6 +909,7 @@ const ACT = {
   tab: (d) => { tab = d.tab; choosing = false; picked.clear(); history.replaceState(null, "", "#" + tab); scrollTo(0, 0); draw(); if (tab === "Calendar") refresh(); },
   close: () => sheet.close(),
   watch: () => openDoor(),
+  cam: (d) => openDoor(0, S.cameras.find((c) => c.id === d.id)),
   closedoor: closeDoor,
   kitchen: () => goTo(S.kitchen_panel),
   event: (d) => eventSheet(shownEvents[+d.i]),

@@ -1,4 +1,4 @@
-"""The doorbell: notices a ring, keeps the picture from it, and hands out current pictures."""
+"""Cameras: hands out current pictures. The doorbell also notices a ring and keeps the picture from it."""
 from __future__ import annotations
 
 import asyncio
@@ -17,16 +17,36 @@ RINGING = 45  # seconds a ring counts as "someone's at the door"
 FRESH = 1.5   # screens asking for a picture within this long share one
 
 
-class Doorbell:
+class Camera:
+    def __init__(self, camera: str, name: str):
+        self.camera, self.name = camera, name
+        self._lock = asyncio.Lock()
+        self._picture: tuple[float, bytes, str] | None = None
+
+    async def picture(self, ha: HomeAssistant) -> tuple[bytes, str]:
+        async with self._lock:
+            if self._picture and time.monotonic() - self._picture[0] < FRESH:
+                return self._picture[1:]
+            try:
+                resp = await ha.http.get(f"/camera_proxy/{self.camera}")
+            except httpx.HTTPError as exc:
+                raise HAError(f"{self.name} can't be reached ({type(exc).__name__}).") from exc
+            kind = resp.headers.get("content-type", "")
+            if resp.status_code != 200 or not kind.startswith("image/"):
+                raise HAError(f"{self.name} didn't send a picture.")
+            self._picture = (time.monotonic(), resp.content, kind)
+            return self._picture[1:]
+
+
+class Doorbell(Camera):
     def __init__(self, camera: str, ring: str):
-        self.camera, self.ring = camera, ring
+        super().__init__(camera, "The doorbell")
+        self.ring = ring
         self.file = Path(os.environ.get("DATA_DIR", "/data")) / "doorbell.jpg"  # its date is when they rang
         self.rang = int(self.file.stat().st_mtime * 1000) if self.file.is_file() else 0
         self.pictured = self.rang  # which ring the kept picture is from
         self._last: str | None = None
         self._until = 0.0
-        self._lock = asyncio.Lock()
-        self._picture: tuple[float, bytes, str] | None = None
 
     def out(self, ha: HomeAssistant) -> dict | None:
         if not self.camera:
@@ -49,20 +69,6 @@ class Doorbell:
         if pressed:
             self.rang, self._until = int(time.time() * 1000), time.monotonic() + RINGING
         return pressed
-
-    async def picture(self, ha: HomeAssistant) -> tuple[bytes, str]:
-        async with self._lock:
-            if self._picture and time.monotonic() - self._picture[0] < FRESH:
-                return self._picture[1:]
-            try:
-                resp = await ha.http.get(f"/camera_proxy/{self.camera}")
-            except httpx.HTTPError as exc:
-                raise HAError(f"The doorbell can't be reached ({type(exc).__name__}).") from exc
-            kind = resp.headers.get("content-type", "")
-            if resp.status_code != 200 or not kind.startswith("image/"):
-                raise HAError("The doorbell didn't send a picture.")
-            self._picture = (time.monotonic(), resp.content, kind)
-            return self._picture[1:]
 
     async def keep(self, ha: HomeAssistant) -> bool:
         """Saves what the camera sees as the picture of the latest ring."""

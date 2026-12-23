@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.6.0
+- Cameras: House > Cameras shows a current picture from each camera you list on the Configuration tab. Tap one to watch it live.
+
 ## 0.5.0
 - Night clock: buttons for the lights you pick, such as the backyard, that work without leaving the dark screen. List them under Night screen lights on the Configuration tab.
 - The night clock now closes with its Exit button, so a stray touch no longer lights up the room.

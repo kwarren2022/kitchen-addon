@@ -310,6 +310,34 @@ def test_doorbell_live_video_introductions(env):
         "entity_id": "camera.door", "session_id": "s1", "candidate": {"candidate": "x", "sdpMid": "0", "sdpMLineIndex": 0}}
 
 
+def test_cameras(env):
+    import json
+
+    from websockets.exceptions import ConnectionClosed, InvalidStatus
+    from websockets.sync.client import connect
+    cams = env.get("/api/state").json()["cameras"]
+    assert [(c["name"], c["wide"], c["online"]) for c in cams] == [("Front yard", True, True), ("Driveway", False, True), ("Shed", False, False)]
+    r = env.get("/api/cameras/camera.front/now")
+    assert r.headers["content-type"] == "image/jpeg" and r.headers["cache-control"] == "no-store"
+    assert env.get("/api/cameras/camera.shed/now").status_code == 502
+    env.calls()
+    ws = str(env.base_url).replace("http", "ws") + "/ws/cameras/"
+    with connect(ws + "camera.side") as sock:
+        assert json.loads(sock.recv(5))["type"] == "config"
+        sock.send(json.dumps({"offer": "o"}))
+        assert json.loads(sock.recv(5))["answer"] == "fake-answer"
+    assert ["camera/webrtc/offer", "camera.side", {"offer": "o"}] in env.calls()
+    # A camera that isn't listed stays private, even though Home Assistant has it.
+    for name in ("camera.secret", "camera.door", "nope"):
+        assert env.get(f"/api/cameras/{name}/now").status_code == 404
+        with pytest.raises((InvalidStatus, ConnectionClosed)):
+            with connect(ws + name) as sock:
+                sock.recv(5)
+    assert not [c for c in env.calls() if c[1] in ("camera.secret", "camera.door")]
+    httpx.post(env.ha + "/_put", json={"id": "camera.side", "state": "unavailable"})
+    assert wait(lambda: not env.get("/api/state").json()["cameras"][1]["online"])
+
+
 def test_doorbell_can_be_a_binary_sensor_or_missing(tmp_path):
     code = """import asyncio
 from panel.doorbell import Doorbell

@@ -181,7 +181,7 @@ html:has(#idle:not([hidden])) { overflow: hidden; }  /* no bright scroll bar in 
 #idle .keys :disabled { opacity: .7; border-style: dashed; }
 
 /* doorbell */
-.doorcard { display: block; width: 100%; border-radius: 14px; overflow: hidden; background: var(--surface); }
+.doorcard { display: block; width: 100%; padding: 0; border-radius: 14px; overflow: hidden; background: var(--surface); }
 .doorcard img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; }
 .doorcard .row { margin: 0; border-radius: 0; }
 #door {
@@ -189,12 +189,20 @@ html:has(#idle:not([hidden])) { overflow: hidden; }  /* no bright scroll bar in 
   background: #000; color: #fff;
 }
 #door[open] { display: flex; flex-direction: column; }
-#door .view { position: relative; flex: 1; min-height: 0; }
+#door .view { position: relative; flex: 1; min-height: 0; container-type: size; }
 #door img, #door video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 #door img:not([src]) { visibility: hidden; }
+#door.wide img, #door.wide video { inset: 0; margin: auto; width: min(100cqw, 100cqh * 16 / 9); height: auto; aspect-ratio: 16 / 9; object-fit: fill; }
 #door .foot { display: flex; align-items: center; gap: 16px; padding: 14px 20px calc(14px + var(--safe-b)); background: #0b1512; }
 #door h1 { margin: 0; color: #fff; font-size: 26px; }
 #door p { margin: 2px 0 0; color: #c6d3ca; }
+
+/* cameras */
+.cams { display: grid; gap: 16px; }
+.shot { display: block; aspect-ratio: 16 / 9; background: #0b1512; }
+.shot img { height: 100%; }
+.cams .wide img { object-fit: fill; }
+.doorcard + .row { margin-top: 10px; }
 
 /* photos */
 .gap { margin-top: 24px; }
@@ -283,6 +291,7 @@ input:not([type=checkbox]), select, textarea {
   nav [aria-current] { box-shadow: inset 4px 0 var(--sign); }
   body { padding-left: 92px; }
   main { padding: 22px 28px 40px; }
+  .cams { grid-template-columns: 1fr 1fr; max-width: max(640px, (100vh - 270px) * 16 / 9); }  /* two rows fit on a tablet */
   .cal button { min-height: 96px; }
   .cal em { display: block; }
   .cal .pips { display: none; }

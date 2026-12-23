@@ -22,12 +22,12 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, Field, model_validator
 
 from . import settings
-from .doorbell import Doorbell
+from .doorbell import Camera, Doorbell
 from .ha import HAError, HomeAssistant
 from .photos import MAX_BYTES, MOST, NotAPhoto, Photos
 from .upkeep import MOST as MOST_JOBS, Upkeep, should_tell
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 STATIC_DIR = Path(__file__).parent / "static"
 INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
 CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
@@ -79,7 +79,7 @@ def on_panel(entity_id: str) -> bool:
 
 WATCHED = {PARENT_MODE, opts["doorbell_camera"], opts["doorbell_ring"], opts["weather"], opts["climate"], opts["internet"], opts["reward_claims"],
            *(c.get("person") or "" for c in opts["calendars"]),
-           *(x["entity"] for group in ("temperatures", "lights", "night_lights", "speakers") for x in opts[group])} - {""}
+           *(x["entity"] for group in ("temperatures", "lights", "night_lights", "speakers", "cameras") for x in opts[group])} - {""}
 
 
 async def ha_changed(entities: set[str]) -> None:
@@ -135,6 +135,7 @@ ha = HomeAssistant(os.environ.get("HA_API_URL", "http://supervisor/core/api"),
                    os.environ.get("HA_WS_URL", "ws://supervisor/core/websocket"), TOKEN, ha_changed)
 photos = Photos()
 doorbell = Doorbell(opts["doorbell_camera"], opts["doorbell_ring"])
+cameras = {c["entity"]: Camera(c["entity"], c["name"]) for c in opts["cameras"]}
 upkeep = Upkeep()
 adding = asyncio.Lock()  # one at a time: opening a big photo takes a lot of memory
 kitchen = httpx.AsyncClient(base_url=KITCHEN_URL, timeout=8)
@@ -292,6 +293,8 @@ def snapshot() -> dict:
         "lights": [device(x) for x in opts["lights"]], "night_lights": [device(x) for x in opts["night_lights"]],
         "speakers": [{**device(s), "title": ha.attr(s["entity"], "media_title"),
                       "volume": ha.attr(s["entity"], "volume_level")} for s in opts["speakers"]],
+        "cameras": [{"id": c["entity"], "name": c["name"], "wide": bool(c.get("wide")),
+                     "online": ha.state(c["entity"]) is not None} for c in opts["cameras"]],
         "doorbell": doorbell.out(ha), "kitchen_panel": KITCHEN_PANEL, "photos": {"count": len(photos.ids), "rev": photos.rev},
         "upkeep": upkeep.out(),
     }
@@ -343,7 +346,15 @@ async def forecast():
     return data
 
 
-# ---- doorbell ---------------------------------------------------------------------
+# ---- cameras and doorbell ---------------------------------------------------------
+
+@app.get("/api/cameras/{entity}/now")
+async def camera_now(entity: str):
+    if entity not in cameras:
+        raise fail("That camera isn't on the panel.", 404)
+    data, kind = await cameras[entity].picture(ha)
+    return Response(data, media_type=kind, headers={"Cache-Control": "no-store"})
+
 
 @app.get("/api/doorbell/now")
 async def doorbell_now():
@@ -363,12 +374,21 @@ async def doorbell_ring():
 
 @app.websocket("/ws/doorbell")
 async def doorbell_live(socket: WebSocket):
+    await live(socket, doorbell.camera)
+
+
+@app.websocket("/ws/cameras/{entity}")
+async def camera_live(socket: WebSocket, entity: str):
+    await live(socket, entity if entity in cameras else "")
+
+
+async def live(socket: WebSocket, entity: str) -> None:
     """Live video goes straight from Home Assistant to the screen; this only passes on their introductions."""
-    if not _from_ingress(socket.client) or not doorbell.camera:
+    if not _from_ingress(socket.client) or not entity:
         await socket.close(1008)
         return
     await socket.accept()
-    camera = {"entity_id": doorbell.camera}
+    camera = {"entity_id": entity}
     events: asyncio.Queue = asyncio.Queue()
     ready = asyncio.Event()
     session = sub = None
@@ -404,7 +424,7 @@ async def doorbell_live(socket: WebSocket):
     except (WebSocketDisconnect, RuntimeError):
         pass  # the screen closed it
     except (HAError, asyncio.TimeoutError, ValueError, KeyError, AttributeError, TypeError) as exc:
-        log.info("No live doorbell video: %s", exc)
+        log.info("No live video from %s: %s", entity, exc)
     finally:
         for job in jobs:
             job.cancel()
