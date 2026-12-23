@@ -20,6 +20,12 @@ configuration:
   idle_minutes:
     name: Slideshow or clock after (minutes)
     description: On tablets and other large screens, show your photos, or a big clock, when nobody has touched the panel for this long. 0 turns it off.
+  doorbell_camera:
+    name: Doorbell camera
+    description: A camera entity, such as camera.doorbell. Leave empty if you have none.
+  doorbell_ring:
+    name: Doorbell button
+    description: What changes when somebody rings, such as event.doorbell_doorbell or a binary sensor.
   calendars:
     name: Calendars
     description: One per person. Calendars with the same name share a color and a button. Color is optional, such as "#6B5FC4". Person is optional, such as person.sam, and shows who is home.

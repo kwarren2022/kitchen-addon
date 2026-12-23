@@ -32,6 +32,7 @@ class HomeAssistant:
         self._ids = itertools.count(1)
         self._waiting: dict[int, asyncio.Future] = {}
         self._states_id = 0
+        self._subs: dict[int, Callable[[dict | None], None]] = {}  # None means the connection was lost
         self.http = httpx.AsyncClient(base_url=base_url.rstrip("/"), timeout=timeout,
                                       headers={"Authorization": f"Bearer {token}"})
 
@@ -58,6 +59,9 @@ class HomeAssistant:
             if not fut.done():
                 fut.set_exception(HAError("Home Assistant disconnected. Try again in a moment."))
         self._waiting.clear()
+        for tell in self._subs.values():
+            tell(None)
+        self._subs.clear()
         if was:
             await self.on_change(set())
 
@@ -124,6 +128,8 @@ class HomeAssistant:
                 changed.add(eid)
             self.connected = True
             await self.on_change(changed)
+        elif msg.get("type") == "event" and msg.get("id") in self._subs:
+            self._subs[msg["id"]](msg["event"])
 
     # ---- requests ---------------------------------------------------------------
     async def command(self, payload: dict, msg_id: int | None = None):
@@ -142,6 +148,23 @@ class HomeAssistant:
             raise HAError("Home Assistant disconnected. Try again in a moment.") from exc
         finally:
             self._waiting.pop(msg_id, None)
+
+    async def subscribe(self, payload: dict, tell: Callable[[dict | None], None]) -> int:
+        msg_id = next(self._ids)
+        self._subs[msg_id] = tell
+        try:
+            await self.command(payload, msg_id)
+        except BaseException:
+            self._subs.pop(msg_id, None)
+            raise
+        return msg_id
+
+    async def unsubscribe(self, msg_id: int) -> None:
+        if self._subs.pop(msg_id, None):
+            try:
+                await self.command({"type": "unsubscribe_events", "subscription": msg_id})
+            except HAError as exc:
+                log.info("Couldn't end a subscription: %s", exc)
 
     async def call(self, service: str, entity_id: str | None = None, data: dict | None = None,
                    response: bool = False):

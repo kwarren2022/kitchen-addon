@@ -267,6 +267,64 @@ print(photos.Photos().ids == a.ids, len(a.ids), photos.Photos().tall == set(a.id
     assert out.stdout.strip() == "True 1 True", out.stderr
 
 
+def test_doorbell_ring(env):
+    door = lambda: env.get("/api/state").json()["doorbell"]  # noqa: E731
+    put = lambda **b: httpx.post(env.ha + "/_put", json=b).raise_for_status()  # noqa: E731
+    assert door() == {"online": True, "rang": None, "picture": None, "ringing": False}  # the old press doesn't ring
+    assert env.get("/api/doorbell/ring").status_code == 404
+    env.calls()
+    now = fake_ha.datetime.now(fake_ha.ZoneInfo("UTC")).isoformat()
+    put(id="event.door", state=now)
+    assert wait(lambda: door()["picture"])
+    d = door()
+    assert d["ringing"] and d["picture"] == d["rang"] and abs(d["rang"] / 1000 - time.time()) < 10
+    r = env.get("/api/doorbell/ring")
+    assert r.headers["content-type"] == "image/jpeg" and r.content[:2] == b"\xff\xd8"
+    assert env.get("/api/doorbell/now").headers["cache-control"] == "no-store"
+    assert sum(c[0] == "camera_proxy" for c in env.calls()) == 1  # shared, not asked for again
+    put(id="event.door", state="unavailable")  # Home Assistant restarts, and brings the same press back
+    put(id="event.door", state="2026-01-01T12:00:00+00:00")
+    time.sleep(0.3)
+    assert door()["rang"] == d["rang"]
+    put(id="camera.door", state="unavailable")
+    assert wait(lambda: not door()["online"])
+    time.sleep(1.6)
+    assert env.get("/api/doorbell/now").status_code == 502
+
+
+def test_doorbell_live_video_introductions(env):
+    import json
+
+    from websockets.sync.client import connect
+    env.calls()
+    with connect(str(env.base_url).replace("http", "ws") + "/ws/doorbell") as sock:
+        assert json.loads(sock.recv(5))["type"] == "config"
+        sock.send(json.dumps({"offer": "fake-offer"}))
+        assert json.loads(sock.recv(5)) == {"type": "answer", "answer": "fake-answer"}
+        assert json.loads(sock.recv(5))["candidate"]["sdpMLineIndex"] == 0
+        sock.send(json.dumps({"candidate": {"candidate": "x", "sdpMid": "0", "sdpMLineIndex": 0, "usernameFragment": "u"}}))
+        seen = []
+        assert wait(lambda: seen.extend(env.calls()) or any(c[0] == "camera/webrtc/candidate" for c in seen))
+    assert wait(lambda: seen.extend(env.calls()) or any(c[0] == "unsubscribe_events" for c in seen))
+    assert next(c for c in seen if c[0] == "camera/webrtc/candidate")[2] == {
+        "entity_id": "camera.door", "session_id": "s1", "candidate": {"candidate": "x", "sdpMid": "0", "sdpMLineIndex": 0}}
+
+
+def test_doorbell_can_be_a_binary_sensor_or_missing(tmp_path):
+    code = """import asyncio
+from panel.doorbell import Doorbell
+class HA:
+    s = None
+    def state(self, e): return self.s
+h = HA(); d = Doorbell("camera.x", "binary_sensor.x"); got = []
+for s in ("on", None, "off", "on", "on", "off", "on"):
+    h.s = s; got.append(d.check(h))
+print(got, Doorbell("", "").out(h))"""
+    out = subprocess.run([sys.executable, "-c", code], cwd=run_panel.ROOT / "family_panel", capture_output=True, text=True,
+                         env={**__import__("os").environ, "DATA_DIR": str(tmp_path)})
+    assert out.stdout.strip() == "[False, False, False, True, False, False, True] None", out.stderr
+
+
 def test_pin_guessing_is_slowed(env):
     codes = [env.post("/api/parent/unlock", json={"pin": f"000{i}"}).status_code for i in range(6)]
     assert codes == [403] * 5 + [429]

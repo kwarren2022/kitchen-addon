@@ -1,10 +1,12 @@
 """A stand-in Home Assistant for tests and for trying Family Panel on a PC. Speaks the same websocket and
 REST messages as the real one, for the parts the panel uses. All names are made up."""
+import io
 import uuid
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Response, WebSocket, WebSocketDisconnect
+from PIL import Image, ImageDraw
 
 TZ = ZoneInfo("America/New_York")
 PIN = "2468"
@@ -51,6 +53,8 @@ STATES = {
     "switch.gazebo": ("on", {}), "switch.night": ("off", {}), "switch.secret": ("off", {}),
     "media_player.kitchen": ("playing", {"media_title": "Holiday mix", "volume_level": 0.4}), "media_player.yard": ("off", {}),
     "binary_sensor.internet": ("on", {}),
+    "camera.door": ("idle", {}), "event.door": ("2026-01-01T12:00:00.000+00:00", {"event_type": "ring"}),
+    "binary_sensor.door": ("off", {}),
     **{c: ("off", {"supported_features": 3 if c == "calendar.google" else 7}) for c in CALS},
 }
 STATES["calendar.google"] = ("off", {"supported_features": 0})
@@ -60,6 +64,7 @@ POINTS = {"input_boolean.chore_sam_dishwasher": 5, "input_boolean.chore_sam_bed"
 
 OPTIONS = {
     "climate": "climate.thermostat", "internet": "binary_sensor.internet", "idle_minutes": 0,
+    "doorbell_camera": "camera.door", "doorbell_ring": "event.door",
     "calendars": [{"entity": "calendar.sam", "name": "Sam"}, {"entity": "calendar.alex", "name": "Alex", "person": "person.alex"},
                   {"entity": "calendar.rex", "name": "Pets"}, {"entity": "calendar.house", "name": "Home", "color": "#4A5058"},
                   {"entity": "calendar.google", "name": "Jo", "person": "person.jo"}, {"entity": "calendar.gone", "name": "Kim"}],
@@ -172,6 +177,15 @@ async def ws(sock: WebSocket):
                     clients.append(mine)
                 elif m["type"] == "automation/config":
                     result = {"config": {"actions": [{"variables": {"chore_points": POINTS}}]}}
+                elif m["type"] == "camera/webrtc/get_client_config":
+                    result = {"configuration": {"iceServers": []}}
+                elif m["type"] == "camera/webrtc/offer":
+                    calls.append([m["type"], m["entity_id"], {"offer": m["offer"]}])
+                    for e in ({"type": "session", "session_id": "s1"}, {"type": "answer", "answer": "fake-answer"},
+                              {"type": "candidate", "candidate": {"candidate": "c", "sdpMLineIndex": 0}}):
+                        await sock.send_json({"id": m["id"], "type": "event", "event": e})
+                elif m["type"] in ("camera/webrtc/candidate", "unsubscribe_events"):
+                    calls.append([m["type"], None, {k: v for k, v in m.items() if k not in ("id", "type")}])
                 elif m["type"] == "call_service":
                     eid = (m.get("target") or {}).get("entity_id")
                     calls.append([f"{m['domain']}.{m['service']}", eid, m["service_data"]])
@@ -199,6 +213,22 @@ async def calendar(eid: str, start: datetime, end: datetime):
     def out(v):
         return {"dateTime": v.isoformat()} if isinstance(v, datetime) else {"date": v.isoformat()}
     return [{**e, "start": out(e["start"]), "end": out(e["end"])} for e in CALS[eid] if aware(e["start"]) < end and aware(e["end"]) > start]
+
+
+@app.get("/api/camera_proxy/{eid}")
+async def camera(eid: str):
+    if STATES[eid][0] == "unavailable":
+        return Response(status_code=500)
+    calls.append(["camera_proxy", eid, {}])
+    pic = Image.new("RGB", (1280, 960), "#31473c")
+    draw = ImageDraw.Draw(pic)
+    draw.rectangle((0, 620, 1280, 960), fill="#6d7a70")
+    draw.rectangle((520, 300, 760, 900), fill="#b5552e")
+    draw.ellipse((560, 150, 720, 310), fill="#e7c9a5")
+    draw.text((900, 20), datetime.now(TZ).strftime("%H:%M:%S"), fill="white", font_size=64)
+    out = io.BytesIO()
+    pic.save(out, "JPEG")
+    return Response(out.getvalue(), media_type="image/jpeg")
 
 
 @app.get("/_calls")

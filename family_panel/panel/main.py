@@ -22,10 +22,11 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, Field, model_validator
 
 from . import settings
+from .doorbell import Doorbell
 from .ha import HAError, HomeAssistant
 from .photos import MAX_BYTES, MOST, NotAPhoto, Photos
 
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 STATIC_DIR = Path(__file__).parent / "static"
 INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
 CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
@@ -73,7 +74,7 @@ def on_panel(entity_id: str) -> bool:
                entity_id in (f"input_number.{k}_stars", f"input_number.{k}_streak") for k in KIDS)
 
 
-WATCHED = {PARENT_MODE, opts["weather"], opts["climate"], opts["internet"], opts["reward_claims"],
+WATCHED = {PARENT_MODE, opts["doorbell_camera"], opts["doorbell_ring"], opts["weather"], opts["climate"], opts["internet"], opts["reward_claims"],
            *(c.get("person") or "" for c in opts["calendars"]),
            *(x["entity"] for group in ("temperatures", "lights", "speakers") for x in opts[group])} - {""}
 
@@ -83,6 +84,10 @@ async def ha_changed(entities: set[str]) -> None:
     if not entities:  # lost Home Assistant
         _shown = None
         await hub.changed()
+    elif opts["doorbell_ring"] in entities and doorbell.check(ha):
+        _shown = visible()
+        await hub.changed()  # screens show the doorbell at once; the kept picture follows
+        background(keep_ring_picture())
     elif any(on_panel(e) for e in entities):
         # Phones and speakers report many details the panel doesn't show, such as GPS and song position.
         calendars = any(e in CALENDARS for e in entities)
@@ -90,12 +95,23 @@ async def ha_changed(entities: set[str]) -> None:
         if calendars or _shown != before:
             await hub.changed(everything=calendars)
     if opts["chore_automation"] in entities and KIDS:
-        task = asyncio.create_task(_reload_points())  # not awaited: the answer arrives on this same socket
-        _tasks.add(task)
-        task.add_done_callback(_tasks.discard)
+        background(_reload_points())  # not awaited: the answer arrives on this same socket
 
 
 _tasks: set[asyncio.Task] = set()
+
+
+def background(work) -> None:
+    task = asyncio.create_task(work)
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+
+
+async def keep_ring_picture() -> None:
+    if await doorbell.keep(ha):
+        await hub.changed()
+
+
 _shown: tuple | None = None  # what the screens were last told about
 
 
@@ -115,6 +131,7 @@ async def _reload_points() -> None:
 ha = HomeAssistant(os.environ.get("HA_API_URL", "http://supervisor/core/api"),
                    os.environ.get("HA_WS_URL", "ws://supervisor/core/websocket"), TOKEN, ha_changed)
 photos = Photos()
+doorbell = Doorbell(opts["doorbell_camera"], opts["doorbell_ring"])
 adding = asyncio.Lock()  # one at a time: opening a big photo takes a lot of memory
 kitchen = httpx.AsyncClient(base_url=KITCHEN_URL, timeout=8)
 
@@ -269,7 +286,7 @@ def snapshot() -> dict:
         "lights": [device(x) for x in opts["lights"]],
         "speakers": [{**device(s), "title": ha.attr(s["entity"], "media_title"),
                       "volume": ha.attr(s["entity"], "volume_level")} for s in opts["speakers"]],
-        "kitchen_panel": KITCHEN_PANEL, "photos": {"count": len(photos.ids), "rev": photos.rev},
+        "doorbell": doorbell.out(ha), "kitchen_panel": KITCHEN_PANEL, "photos": {"count": len(photos.ids), "rev": photos.rev},
     }
 
 
@@ -317,6 +334,80 @@ async def forecast():
     if hourly or daily:
         _forecast.update(at=time.monotonic(), data=data)
     return data
+
+
+# ---- doorbell ---------------------------------------------------------------------
+
+@app.get("/api/doorbell/now")
+async def doorbell_now():
+    if not doorbell.camera:
+        raise fail("No doorbell is set up.", 404)
+    data, kind = await doorbell.picture(ha)
+    return Response(data, media_type=kind, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/doorbell/ring")
+async def doorbell_ring():
+    """The picture kept from the latest ring. The page asks for each ring by a new address."""
+    if not doorbell.camera or not doorbell.file.is_file():
+        raise fail("Nobody has rung yet.", 404)
+    return FileResponse(doorbell.file, headers={"Cache-Control": "private, max-age=31536000, immutable"})
+
+
+@app.websocket("/ws/doorbell")
+async def doorbell_live(socket: WebSocket):
+    """Live video goes straight from Home Assistant to the screen; this only passes on their introductions."""
+    if not _from_ingress(socket.client) or not doorbell.camera:
+        await socket.close(1008)
+        return
+    await socket.accept()
+    camera = {"entity_id": doorbell.camera}
+    events: asyncio.Queue = asyncio.Queue()
+    ready = asyncio.Event()
+    session = sub = None
+
+    async def to_screen():
+        nonlocal session
+        while (event := await events.get()) is not None:
+            if event.get("type") == "session":
+                session = event["session_id"]
+                ready.set()
+            else:
+                await socket.send_json({k: event[k] for k in ("type", "answer", "candidate", "message") if k in event})
+
+    async def from_screen():
+        nonlocal sub
+        while True:
+            msg = await socket.receive_json()
+            if "offer" in msg and sub is None:
+                sub = await ha.subscribe({"type": "camera/webrtc/offer", **camera, "offer": str(msg["offer"])}, events.put_nowait)
+            elif "candidate" in msg:
+                await asyncio.wait_for(ready.wait(), 15)
+                await ha.command({"type": "camera/webrtc/candidate", **camera, "session_id": session, "candidate":
+                                  {k: v for k, v in msg["candidate"].items() if k in ("candidate", "sdpMid", "sdpMLineIndex")}})
+
+    jobs = []
+    try:
+        config = await ha.command({"type": "camera/webrtc/get_client_config", **camera})
+        await socket.send_json({"type": "config", "config": config.get("configuration") or {}})
+        jobs = [asyncio.create_task(to_screen()), asyncio.create_task(from_screen())]
+        done, _ = await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
+        for job in done:
+            job.result()
+    except (WebSocketDisconnect, RuntimeError):
+        pass  # the screen closed it
+    except (HAError, asyncio.TimeoutError, ValueError, KeyError, AttributeError, TypeError) as exc:
+        log.info("No live doorbell video: %s", exc)
+    finally:
+        for job in jobs:
+            job.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+        if sub is not None:
+            await ha.unsubscribe(sub)
+        try:
+            await socket.close()
+        except RuntimeError:
+            pass
 
 
 # ---- calendar ---------------------------------------------------------------------

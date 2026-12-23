@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0
+- Doorbell: when somebody rings, every open screen shows who's there, even over the slideshow.
+- House shows the picture from the last ring, with a Watch live button. Set the two doorbell entities on the Configuration tab.
+
 ## 0.2.1
 - Wide screens show two tall photos side by side.
 - Tap a photo to see it larger or delete it. Delete photos lets you pick several at once.

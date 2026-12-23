@@ -30,6 +30,8 @@ lights:
 speakers:
   - entity: media_player.kitchen
     name: Kitchen
+doorbell_camera: camera.doorbell            # optional
+doorbell_ring: event.doorbell_doorbell      # optional: opens the picture on a ring
 ```
 
 Save, then restart the app.
@@ -56,6 +58,15 @@ shows them right away on any screen. Set the tablet itself to stay awake.
 
 To delete one, tap it on the Photos page and choose **Delete**. For several, choose **Delete photos** and tap each one.
 Deleting needs the grown-up PIN, and never touches the copies on your phone or in iCloud.
+
+## Doorbell
+
+Works with any doorbell that has a camera entity in Home Assistant. A ring opens its picture on every screen that has
+the panel open, and closes again after a minute unless somebody touches it. **House** keeps the picture from the last
+ring, and **Watch live** opens the camera at any time, for up to five minutes.
+
+Screens whose browser can't play live video get a new picture every couple of seconds instead. There is no sound, and
+no talking back; use the doorbell's own app for that.
 
 ## Meals
 

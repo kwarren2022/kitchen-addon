@@ -86,6 +86,7 @@ async function refresh(all = true) {
     const early = all ? extras() : [];  // these don't need to wait for the state
     S = await api("GET", "api/state");
     online = true;
+    if (S.doorbell?.ringing && S.doorbell.rang !== answered) openDoor(S.doorbell.rang);
     if (!month) { day = S.today; month = day.slice(0, 7); }
     draw();
     if (!all && loaded.soon?.key !== S.today) { all = true; early.push(...extras()); }  // a new day
@@ -274,7 +275,7 @@ function wake() {
 function minute() {
   if (!S || document.hidden) return;
   if (asked && !idle.hidden) return showIdle(true);
-  const due = S.idle_minutes && innerWidth >= 720 && !sheet.open && Date.now() - touched > S.idle_minutes * 60000;
+  const due = S.idle_minutes && innerWidth >= 720 && !sheet.open && !door.open && Date.now() - touched > S.idle_minutes * 60000;
   if (due) { if (idle.hidden) ACT.tab({ tab: "Today" }); showIdle(); } else draw();
 }
 for (const type of ["pointerdown", "keydown"]) {
@@ -286,6 +287,105 @@ for (const type of ["pointerdown", "keydown"]) {
 let swallow = false;  // the tap that wakes the screen must not also press what's under it
 addEventListener("click", (e) => { if (swallow) { e.stopPropagation(); e.preventDefault(); } }, true);
 setTimeout(function tick() { minute(); setTimeout(tick, 60000 - Date.now() % 60000 + 50); }, 60000 - Date.now() % 60000 + 50);
+
+// ---- doorbell ---------------------------------------------------------------
+// Pictures show at once and keep refreshing. Live video takes over when it starts, if this browser can play it.
+const door = $("#door");
+let answered = 0, doorTimer = 0, stopLive = null;
+const at = (ms) => new Intl.DateTimeFormat("en-US", { timeZone: S.time_zone || undefined, hour: "numeric", minute: "2-digit" }).format(ms);
+const rangAt = (ms) => {
+  const d = new Intl.DateTimeFormat("en-CA", { timeZone: S.time_zone || undefined, year: "numeric", month: "2-digit", day: "2-digit" }).format(ms);
+  return `${d === S.today ? "Today" : d === addDays(S.today, -1) ? "Yesterday" : fmt(d, { month: "short", day: "numeric" })} at ${at(ms)}`;
+};
+function openDoor(rang = 0) {
+  if (rang) answered = rang;
+  const again = !idle.hidden && asked;  // go back to a slideshow somebody started
+  if (!idle.hidden) wake();
+  stopLive?.();
+  door.innerHTML = `<div class="view"><img alt="What the doorbell sees"><video muted autoplay playsinline hidden aria-label="Live doorbell video"></video></div>
+    <div class="foot"><div class="grow"><h1 id="door-title">${rang ? "Someone's at the door" : "Front door"}</h1><p role="status">Connecting…</p></div>
+    <button class="btn" data-do="closedoor">Close</button></div>`;
+  if (!door.open) door.showModal();
+  stopLive = watchDoor($("img", door), $("video", door), (text) => { $("p", door).textContent = (rang ? `Rang at ${at(rang)}. ` : "") + text; });
+  door.dataset.again = again ? "1" : "";
+  clearTimeout(doorTimer);
+  doorTimer = setTimeout(closeDoor, rang ? 60000 : 300000);
+}
+door.addEventListener("pointerdown", () => { clearTimeout(doorTimer); doorTimer = setTimeout(closeDoor, 300000); });
+// Not left to the dialog's close event: that waits while the page is hidden, and the video would keep running.
+function closeDoor() {
+  clearTimeout(doorTimer);
+  if (!stopLive) return;
+  stopLive(); stopLive = null;
+  if (door.open) door.close();
+  door.innerHTML = "";
+  if (door.dataset.again && !document.hidden) showIdle(true);
+}
+door.addEventListener("close", () => { if (!door.open) closeDoor(); });  // Esc or the back gesture
+document.addEventListener("visibilitychange", () => { if (document.hidden) closeDoor(); });
+
+function watchDoor(img, video, say) {
+  let on = true, playing = false, pc = null, sock = null, misses = 0;
+  const stopVideo = () => { pc?.close(); sock?.close(); pc = sock = null; };
+  const pictures = async () => {
+    while (on && !playing) {
+      const next = new Image(), began = Date.now();
+      next.src = `api/doorbell/now?t=${began}`;
+      try {
+        await next.decode();
+        if (!on || playing) return;
+        img.src = next.src; misses = 0;
+        say(pc ? "Starting live video…" : "New picture every few seconds");
+      } catch { if (on && !playing && ++misses > 2) say("The doorbell isn't answering. Still trying…"); }
+      await new Promise((r) => setTimeout(r, Math.max(300, 2000 - (Date.now() - began))));
+    }
+  };
+  const fallBack = () => {
+    if (!pc && !sock) return;
+    stopVideo();
+    video.ontimeupdate = null;  // one last tick would call the frozen picture live
+    video.srcObject = null;
+    video.hidden = true;
+    const was = playing;
+    playing = false;
+    if (on && was) pictures();
+  };
+  if (window.RTCPeerConnection) {
+    const url = new URL("ws/doorbell", location.href);
+    url.protocol = url.protocol.replace("http", "ws");
+    url.hash = "";
+    sock = new WebSocket(url);
+    const send = (m) => sock?.readyState === 1 && sock.send(JSON.stringify(m));
+    sock.onmessage = async (e) => {
+      const m = JSON.parse(e.data);
+      try {
+        if (m.type === "config") {
+          pc = new RTCPeerConnection(m.config);
+          pc.addTransceiver("video", { direction: "recvonly" });
+          pc.ontrack = (t) => { video.srcObject = t.streams[0] || new MediaStream([t.track]); video.play().catch(() => {}); };
+          pc.onconnectionstatechange = () => { if (pc?.connectionState === "failed") fallBack(); };
+          const early = [];
+          let sent = false;
+          pc.onicecandidate = (c) => { if (c.candidate) sent ? send({ candidate: c.candidate.toJSON() }) : early.push(c.candidate.toJSON()); };
+          await pc.setLocalDescription(await pc.createOffer());
+          send({ offer: pc.localDescription.sdp });
+          sent = true;
+          early.forEach((candidate) => send({ candidate }));
+        } else if (m.type === "answer") await pc?.setRemoteDescription({ type: "answer", sdp: m.answer });
+        else if (m.type === "candidate") await pc?.addIceCandidate(typeof m.candidate === "string" ? { candidate: m.candidate, sdpMLineIndex: 0 } : m.candidate);
+        else if (m.type === "error") fallBack();
+      } catch { if (m.type !== "candidate") fallBack(); }
+    };
+    sock.onclose = () => fallBack();
+    video.ontimeupdate = () => {
+      if (!on || playing || video.currentTime < 0.1 || !video.videoWidth) return;
+      playing = true; video.hidden = false; say("Live");
+    };
+    setTimeout(() => { if (on && !playing) fallBack(); }, 20000);
+  }
+  pictures();
+  return () => { on = false; stopVideo(); video.srcObject = null; };
+}
 
 // ---- screens ----------------------------------------------------------------
 const VIEWS = {
@@ -359,7 +459,10 @@ const VIEWS = {
         ${target != null ? '<button class="btn square" data-do="temp" data-n="1" aria-label="Warmer">+</button>' : ""}</div>
         <div class="btns">${c.modes.filter((m) => m !== "fan_only" && m !== "dry").map((m) => `<button class="btn" data-do="mode" data-mode="${esc(m)}" aria-pressed="${m === c.mode}">${MODE[m] || esc(m)}</button>`).join("")}</div>`;
     const temps = S.temperatures.length ? `<h3>Around the house</h3>${S.temperatures.map((t) => `<div class="row"><span class="grow">${esc(t.name)}</span><b>${t.state == null ? "Offline" : degrees(t.state)}</b></div>`).join("")}` : "";
-    const lights = S.lights.length ? `<section><h2>Lights</h2>${S.lights.map((l) => l.state == null ? `<div class="row"><b class="grow">${esc(l.name)}</b><small>Offline</small></div>`
+    const b = S.doorbell;
+    const bell = b ? `<h2>Front door</h2><button class="doorcard" data-do="watch">${b.picture ? `<img alt="Who rang last" width="1280" height="960" src="api/doorbell/ring?v=${b.picture}">` : ""}
+      <span class="row"><span class="grow"><b>${b.rang ? `Last ring: ${rangAt(b.rang)}` : "Nobody has rung yet"}</b><small>${b.online ? "Tap to see the camera now" : "The doorbell is offline"}</small></span><span class="btn">Watch live</span></span></button>` : "";
+    const lights = S.lights.length || bell ? `<section>${bell}${S.lights.length ? `<h2${bell ? ' class="gap"' : ""}>Lights</h2>` : ""}${S.lights.map((l) => l.state == null ? `<div class="row"><b class="grow">${esc(l.name)}</b><small>Offline</small></div>`
       : `<button class="row ${l.state === "on" ? "on" : ""}" role="switch" aria-checked="${l.state === "on"}" data-do="light" data-id="${esc(l.id)}"><b class="grow">${esc(l.name)}</b><span class="sw"></span></button>`).join("")}</section>` : "";
     const slides = `<h2 class="gap">Photos</h2><button class="row" data-do="tab" data-tab="Photos"><span class="grow"><b>Slideshow</b><small>${S.photos.count ? plural(S.photos.count, "photo") : "Add photos to show when nobody's using the panel"}</small></span><b>Open ›</b></button>`;
     const speakers = S.speakers.length ? `<h2>Speakers</h2>${S.speakers.map((s) => {
@@ -614,6 +717,8 @@ function goTo(path) {  // move Home Assistant itself to another sidebar page
 const ACT = {
   tab: (d) => { tab = d.tab; choosing = false; picked.clear(); history.replaceState(null, "", "#" + tab); scrollTo(0, 0); draw(); if (tab === "Calendar") refresh(); },
   close: () => sheet.close(),
+  watch: () => openDoor(),
+  closedoor: closeDoor,
   kitchen: () => goTo(S.kitchen_panel),
   event: (d) => eventSheet(shownEvents[+d.i]),
   edit: () => eventForm(editing),
