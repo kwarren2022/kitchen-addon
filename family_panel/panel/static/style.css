@@ -157,6 +157,7 @@ header { display: flex; align-items: center; gap: 12px; min-height: 46px; margin
   position: fixed; inset: 0; z-index: 20; display: grid; place-content: center; gap: 18px; text-align: center;
   background: #0b1512; color: #e7efe9; font-size: 26px; font-weight: 700; padding: 40px;
 }
+html:has(#idle:not([hidden])) { overflow: hidden; }  /* no bright scroll bar in the dark */
 #idle p { margin: 0 0 8px; }
 #idle .date { margin-top: 28px; }
 #idle .slide { position: absolute; inset: 0; display: flex; gap: 6px; background: #000; opacity: 0; transition: opacity 1.4s ease-out; }
@@ -171,6 +172,13 @@ header { display: flex; align-items: center; gap: 12px; min-height: 46px; margin
 #idle.photos .clock { font-size: min(18vw, 96px); }
 #idle.photos .clock small { font-size: 26px; }
 #idle.night { background: #000; color: #a3522e; }
+#idle.night .clock { font-size: min(26vw, 34vh, 260px); }
+#idle .keys { position: relative; z-index: 1; display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; margin-top: 14px; }
+#idle .keys:empty { display: none; }
+#idle .keys button { min-width: 150px; min-height: 76px; padding: 10px 24px; border: 2px solid #7a3d22; border-radius: 16px; background: none; color: inherit; font: inherit; font-size: 24px; text-align: center; }
+#idle .keys small { display: block; font-size: 19px; color: inherit; }
+#idle .keys [aria-checked="true"] { background: #a3522e; border-color: #a3522e; color: #000; }
+#idle .keys :disabled { opacity: .7; border-style: dashed; }
 
 /* doorbell */
 .doorcard { display: block; width: 100%; border-radius: 14px; overflow: hidden; background: var(--surface); }
@@ -254,7 +262,7 @@ input:not([type=checkbox]), select, textarea {
 .recipe li { margin-bottom: 8px; }
 .hero { width: 100%; max-height: 220px; object-fit: cover; border-radius: 14px; margin-bottom: 12px; }
 #toast {
-  position: fixed; left: 50%; bottom: calc(80px + var(--safe-b)); transform: translateX(-50%); z-index: 9;
+  position: fixed; left: 50%; bottom: calc(80px + var(--safe-b)); transform: translateX(-50%); z-index: 21;
   background: var(--ink); color: var(--paper); font-weight: 700; padding: 12px 18px; border-radius: 14px;
   max-width: 90vw;
 }

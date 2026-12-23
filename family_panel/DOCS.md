@@ -27,6 +27,9 @@ temperatures:
 lights:
   - entity: switch.porch
     name: Porch
+night_lights:               # optional: buttons on the dim night clock
+  - entity: switch.porch
+    name: Porch
 speakers:
   - entity: media_player.kitchen
     name: Kitchen
@@ -53,8 +56,11 @@ open until it finishes. On an iPhone this includes everything in iCloud Photos.
 
 The app keeps smaller copies (up to 2048 pixels) on your Home Assistant box, without the place they were taken. They
 are included in Home Assistant backups. Photos show on tablets and other large screens after `idle_minutes`
-without a touch, and any touch brings the panel back. From 9 PM to 6 AM a dim clock shows instead. **Start slideshow**
+without a touch, and any touch brings the panel back. **Start slideshow**
 shows them right away on any screen. Set the tablet itself to stay awake.
+
+From 9 PM to 6 AM a dim clock shows instead, with a button for each of the `night_lights`. Touching anywhere else does
+nothing; **Exit** brings the panel back.
 
 To delete one, tap it on the Photos page and choose **Delete**. For several, choose **Delete photos** and tap each one.
 Deleting needs the grown-up PIN, and never touches the copies on your phone or in iCloud.

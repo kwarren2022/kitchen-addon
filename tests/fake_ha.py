@@ -50,7 +50,7 @@ STATES = {
     "climate.thermostat": ("heat", {"hvac_modes": ["heat", "cool", "heat_cool", "fan_only", "off"], "hvac_action": "heating",
                                     "current_temperature": 67, "temperature": 68, "min_temp": 45, "max_temp": 95}),
     "sensor.playroom": ("68.18", {"unit_of_measurement": "°F"}), "sensor.attic": ("unavailable", {}),
-    "switch.gazebo": ("on", {}), "switch.night": ("off", {}), "switch.secret": ("off", {}),
+    "switch.gazebo": ("on", {}), "switch.night": ("off", {}), "switch.secret": ("off", {}), "switch.shed": ("off", {}),
     "media_player.kitchen": ("playing", {"media_title": "Holiday mix", "volume_level": 0.4}), "media_player.yard": ("off", {}),
     "binary_sensor.internet": ("on", {}),
     "camera.door": ("idle", {}), "event.door": ("2026-01-01T12:00:00.000+00:00", {"event_type": "ring"}),
@@ -72,6 +72,7 @@ OPTIONS = {
     "rewards": [{"name": "30 min extra screen time", "stars": 15}, {"name": "Pick tonight's movie", "stars": 20}],
     "temperatures": [{"entity": "sensor.playroom", "name": "Playroom"}, {"entity": "sensor.attic", "name": "Attic"}],
     "lights": [{"entity": "switch.gazebo", "name": "Gazebo lights"}, {"entity": "switch.night", "name": "Night light"}],
+    "night_lights": [{"entity": "switch.gazebo", "name": "Backyard lights"}, {"entity": "switch.shed", "name": "Shed"}],
     "speakers": [{"entity": "media_player.kitchen", "name": "Kitchen display"}, {"entity": "media_player.yard", "name": "Backyard"}],
 }
 

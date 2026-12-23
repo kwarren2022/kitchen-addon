@@ -1,5 +1,5 @@
 name: Family Panel
-version: "0.4.0"
+version: "0.5.0"
 slug: family_panel
 description: Calendar, chores, meals and house controls on one screen
 url: https://github.com/kwarren2022/kitchen-addon
@@ -38,6 +38,7 @@ options:
       stars: 25
   temperatures: []
   lights: []
+  night_lights: []
   speakers: []
 schema:
   weather: str?
@@ -65,6 +66,9 @@ schema:
     - entity: str
       name: str
   lights:
+    - entity: str
+      name: str
+  night_lights:
     - entity: str
       name: str
   speakers:

@@ -209,6 +209,19 @@ function drawIdle() {
   // Moves a little each minute so nothing burns into the screen.
   $(".info", idle).innerHTML = `<div style="transform:translate(${Math.random() * 24 - 12}px,${Math.random() * 24 - 12}px)">${bigClock()}<p class="date">${longDay(S.today)}</p>
     ${S.weather ? `<p>${degrees(S.weather.temp)} ${esc(WEATHER[S.weather.state] || S.weather.state)}</p>` : ""}${e ? `<p>${esc(e.title)} at ${clock(e.start)}</p>` : ""}</div>`;
+  drawKeys();
+}
+// The night clock stays up until Exit, so its lights can be switched, or the screen brushed, without waking the panel.
+const atNight = () => !idle.hidden && idle.className === "night";
+let lastKeys = "";
+function drawKeys() {
+  const html = !atNight() ? "" : S.night_lights.map((l) => l.state == null || l.state === "unavailable" ? `<button disabled>${esc(l.name)}<small>Offline</small></button>`
+    : `<button role="switch" aria-checked="${l.state === "on"}" data-do="light" data-id="${esc(l.id)}">${esc(l.name)}<small>${l.state === "on" ? "On" : "Off"}</small></button>`).join("")
+    + '<button data-do="exitnight">Exit</button>';
+  if (html === lastKeys) return;
+  const keys = $(".keys", idle), i = [...keys.children].indexOf(document.activeElement);
+  keys.innerHTML = lastKeys = html;
+  keys.children[i]?.focus();
 }
 const SLIDE = 30000;
 let album = { rev: 0, ids: [], tall: [] }, queue = [], slideTimer = 0, asked = false, awake = null;
@@ -263,6 +276,7 @@ function stopSlides() {
 async function showIdle(byHand = false) {
   asked = byHand;
   idle.hidden = false;
+  $("#view").inert = $("#nav").inert = true;
   await loadAlbum().catch(() => {});
   if (idle.hidden) return;
   drawIdle();
@@ -270,17 +284,19 @@ async function showIdle(byHand = false) {
 }
 function wake() {
   idle.hidden = true; asked = false;
+  $("#view").inert = $("#nav").inert = false;
   awake?.release(); awake = null;
   stopSlides();
 }
 function minute() {
   if (!S || document.hidden) return;
-  if (asked && !idle.hidden) return showIdle(true);
+  if (!idle.hidden) return showIdle(asked);
   const due = S.idle_minutes && innerWidth >= 720 && !sheet.open && !door.open && Date.now() - touched > S.idle_minutes * 60000;
-  if (due) { if (idle.hidden) ACT.tab({ tab: "Today" }); showIdle(); } else draw();
+  if (due) { ACT.tab({ tab: "Today" }); showIdle(); } else draw();
 }
 for (const type of ["pointerdown", "keydown"]) {
   addEventListener(type, (e) => {
+    if (atNight()) { if (e.key === "Escape") ACT.exitnight(); return; }
     touched = Date.now();
     if (!idle.hidden) { wake(); e.preventDefault(); e.stopPropagation(); swallow = true; setTimeout(() => { swallow = false; }, 400); draw(); }
   }, true);
@@ -702,6 +718,7 @@ function draw() {
     showPicked();
     if (album.rev !== S.photos.rev) loadAlbum().then(() => { if (album.rev === S.photos.rev) draw(); }, (e) => toast(e.message));
   }
+  drawKeys();
   const at = tab === "Photos" ? "House" : tab;
   if ($("#nav").dataset.tab !== at) {
     $("#nav").dataset.tab = at;
@@ -898,10 +915,12 @@ const ACT = {
   handed: async (d, b) => { b.disabled = true; if (await attempt(() => api("POST", "api/rewards/handed-out", { uid: d.uid }))) refreshSoon(); else b.disabled = false; },
   bonus: () => bonusSheet(),
   light: (d) => {
-    const l = S.lights.find((x) => x.id === d.id), before = l.state;
-    l.state = before === "on" ? "off" : "on"; draw();
-    attempt(() => api("PUT", `api/lights/${d.id}`, { on: l.state === "on" })).then((ok) => { if (!ok) { l.state = before; draw(); } });
+    const find = () => [...S.lights, ...S.night_lights].filter((x) => x.id === d.id), show = (state) => { for (const l of find()) l.state = state; draw(); };
+    const before = find()[0].state, on = before !== "on";
+    show(on ? "on" : "off");
+    attempt(() => api("PUT", `api/lights/${d.id}`, { on })).then((ok) => { if (!ok) show(before); });
   },
+  exitnight: () => { touched = Date.now(); wake(); draw(); },
   play: (d) => attempt(() => api("PUT", `api/speakers/${d.id}`, { action: "play_pause" })),
   volume: (d) => {
     const s = S.speakers.find((x) => x.id === d.id);

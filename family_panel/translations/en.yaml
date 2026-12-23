@@ -39,5 +39,8 @@ configuration:
     name: Temperatures
   lights:
     name: Lights and switches
+  night_lights:
+    name: Night screen lights
+    description: Lights and switches with a button on the dim clock that shows from 9 PM to 6 AM.
   speakers:
     name: Speakers

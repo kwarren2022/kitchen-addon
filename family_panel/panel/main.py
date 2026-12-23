@@ -27,7 +27,7 @@ from .ha import HAError, HomeAssistant
 from .photos import MAX_BYTES, MOST, NotAPhoto, Photos
 from .upkeep import MOST as MOST_JOBS, Upkeep, should_tell
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 STATIC_DIR = Path(__file__).parent / "static"
 INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
 CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
@@ -79,7 +79,7 @@ def on_panel(entity_id: str) -> bool:
 
 WATCHED = {PARENT_MODE, opts["doorbell_camera"], opts["doorbell_ring"], opts["weather"], opts["climate"], opts["internet"], opts["reward_claims"],
            *(c.get("person") or "" for c in opts["calendars"]),
-           *(x["entity"] for group in ("temperatures", "lights", "speakers") for x in opts[group])} - {""}
+           *(x["entity"] for group in ("temperatures", "lights", "night_lights", "speakers") for x in opts[group])} - {""}
 
 
 async def ha_changed(entities: set[str]) -> None:
@@ -289,7 +289,7 @@ def snapshot() -> dict:
         "climate": climate_out(), "internet": ha.state(opts["internet"]) if opts["internet"] else None,
         "temperatures": [{**device(t), "unit": ha.attr(t["entity"], "unit_of_measurement") or ""}
                          for t in opts["temperatures"]],
-        "lights": [device(x) for x in opts["lights"]],
+        "lights": [device(x) for x in opts["lights"]], "night_lights": [device(x) for x in opts["night_lights"]],
         "speakers": [{**device(s), "title": ha.attr(s["entity"], "media_title"),
                       "volume": ha.attr(s["entity"], "volume_level")} for s in opts["speakers"]],
         "doorbell": doorbell.out(ha), "kitchen_panel": KITCHEN_PANEL, "photos": {"count": len(photos.ids), "rev": photos.rev},
@@ -838,7 +838,7 @@ async def remind_forever() -> None:
 
 @app.put("/api/lights/{entity_id}")
 async def set_light(entity_id: str, body: On):
-    if entity_id not in {x["entity"] for x in opts["lights"]}:
+    if entity_id not in {x["entity"] for x in opts["lights"] + opts["night_lights"]}:
         raise fail("That light isn't on this panel.", 404)
     await ha.call("homeassistant.turn_on" if body.on else "homeassistant.turn_off", entity_id)
     return {"ok": True}

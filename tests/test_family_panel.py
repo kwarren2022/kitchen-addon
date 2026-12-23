@@ -333,6 +333,10 @@ def test_pin_guessing_is_slowed(env):
 def test_house_controls_only_touch_listed_devices(env):
     env.put("/api/lights/switch.night", json={"on": True}).raise_for_status()
     assert wait(lambda: env.get("/api/state").json()["lights"][1]["state"] == "on")
+    # The shed is only on the night clock.
+    assert [x["id"] for x in env.get("/api/state").json()["night_lights"]] == ["switch.gazebo", "switch.shed"]
+    env.put("/api/lights/switch.shed", json={"on": True}).raise_for_status()
+    assert wait(lambda: env.get("/api/state").json()["night_lights"][1]["state"] == "on")
     assert env.put("/api/lights/switch.secret", json={"on": True}).status_code == 404
     assert env.put("/api/chores/input_boolean.parent_mode", json={"on": True}).status_code == 404
     env.put("/api/climate", json={"temperature": 70}).raise_for_status()

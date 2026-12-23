@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0
+- Night clock: buttons for the lights you pick, such as the backyard, that work without leaving the dark screen. List them under Night screen lights on the Configuration tab.
+- The night clock now closes with its Exit button, so a stray touch no longer lights up the room.
+
 ## 0.4.0
 - Upkeep: jobs around the house that come back, such as furnace filters, water filters and softener salt. Pick several at once from a list of ideas, or add your own.
 - Jobs show on the calendar on the day to finish them, and on Today in the week before. Marking one done sets its next date.

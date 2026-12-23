@@ -14,7 +14,7 @@ DEFAULTS = {
     "weather": "weather.home", "climate": "", "internet": "", "reward_claims": "todo.reward_claims",
     "chore_automation": "automation.chore_points_ledger", "kitchen_list_url": "", "idle_minutes": 0,
     "doorbell_camera": "", "doorbell_ring": "",
-    "calendars": [], "kids": [], "rewards": [], "temperatures": [], "lights": [], "speakers": [],
+    "calendars": [], "kids": [], "rewards": [], "temperatures": [], "lights": [], "night_lights": [], "speakers": [],
 }
 
 
