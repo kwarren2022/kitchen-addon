@@ -24,11 +24,11 @@ from pydantic import BaseModel, Field, model_validator
 from . import pdfcal, settings
 from .doorbell import Camera, Doorbell
 from .ha import HAError, HomeAssistant
-from .house import SWITCHED, House, Kind, Model, kind_of
+from .house import SWITCHED, House, Kind, Model, Point, kind_of
 from .photos import MAX_BYTES, MOST, NotAPhoto, Photos
 from .upkeep import MOST as MOST_JOBS, Upkeep, should_tell
 
-VERSION = "0.9.0"
+VERSION = "0.10.0"
 STATIC_DIR = Path(__file__).parent / "static"
 INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
 CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
@@ -1135,6 +1135,62 @@ async def set_damper(damper_id: str, body: DamperIn):
     house.save_vents()
     await hub.changed()
     return damper
+
+
+class FurnaceIn(BaseModel):
+    x: float = Field(ge=-1e5, le=1e5)
+    y: float = Field(ge=-1e5, le=1e5)
+
+
+@app.put("/api/house/furnace")
+async def set_furnace(body: FurnaceIn):
+    grown_up()
+    house.vents["furnace"] = body.model_dump()
+    house.save_vents()
+    await hub.changed()
+    return {"ok": True}
+
+
+class DuctIn(BaseModel):
+    """A main duct, as the line it follows. The pipes from it to the vents are worked out."""
+    type: Literal["supply", "return"]
+    width: float = Field(ge=3, le=60)
+    height: float = Field(ge=3, le=60)
+    points: list[Point] = Field(min_length=2, max_length=50)
+
+
+def duct_or_404(duct_id: str) -> dict:
+    duct = next((d for d in house.vents["ducts"] if d["id"] == duct_id), None)
+    if not duct:
+        raise fail("That duct is no longer on the plan.", 404)
+    return duct
+
+
+@app.post("/api/house/ducts", status_code=201)
+async def add_duct(body: DuctIn):
+    grown_up()
+    if len(house.vents["ducts"]) >= 40:
+        raise fail("The plan is full. Remove a duct first.", 409)
+    out = house.put_duct(None, body.model_dump())
+    await hub.changed()
+    return out
+
+
+@app.put("/api/house/ducts/{duct_id}")
+async def change_duct(duct_id: str, body: DuctIn):
+    grown_up()
+    out = house.put_duct(duct_or_404(duct_id), body.model_dump())
+    await hub.changed()
+    return out
+
+
+@app.delete("/api/house/ducts/{duct_id}")
+async def remove_duct(duct_id: str):
+    grown_up()
+    house.vents["ducts"].remove(duct_or_404(duct_id))
+    house.save_vents()
+    await hub.changed()
+    return {"ok": True}
 
 
 @app.put("/api/house/system")

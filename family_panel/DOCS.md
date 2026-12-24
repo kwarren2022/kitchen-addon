@@ -120,7 +120,11 @@ system's size in tons. The page then compares what each room gets with what it n
 temperature, and suggests dampers to turn. Temperatures come from sensors marked on the plan, or listed in `temperatures`
 under the same name as a room. The panel can't move a damper: turn it by hand, then note its new position.
 
-It can't see how long or crooked the pipes are. An air speed reading at every supply (feet a minute, from an inexpensive
+**Mark vents → Furnace and ducts** places the furnace and draws the main ducts: tap the start, each corner and the end,
+then **Finish duct** and give its size. The pipe from a duct to each vent is drawn as a straight guess and used for the
+distance. Ducts show on every floor.
+
+It assumes ordinary bends and no leaks. An air speed reading at every supply (feet a minute, from an inexpensive
 airflow meter) replaces most of the guessing.
 
 ## Doorbell

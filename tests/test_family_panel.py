@@ -506,7 +506,7 @@ def test_house_plan_and_marks(env):
         assert env.put("/api/house", json=bad).status_code == 415
     assert env.put("/api/house", content=b" " * 3_000_001).status_code == 413
     rev = env.put("/api/house", json=PLAN).raise_for_status().json()["rev"]
-    assert env.get("/api/state").json()["house"] == {"rev": rev, "front": None, "vents": {"vents": [], "dampers": [], "tons": 3},
+    assert env.get("/api/state").json()["house"] == {"rev": rev, "front": None, "vents": {"vents": [], "dampers": [], "tons": 3, "furnace": None, "ducts": []},
                                                       "windows": {"glass": None, "seal": None, "rooms": {}}, "marks": []}
     assert env.get(f"/api/house?v={rev}").json()["floors"][0]["rooms"][0]["name"] == "Den"
 
@@ -575,6 +575,23 @@ def test_vents_and_dampers(env):
     for vent in (first, second):
         env.delete(f"/api/house/vents/{vent['id']}").raise_for_status()
     assert env.get("/api/state").json()["house"]["vents"]["dampers"] == []  # gone with its last vent
+    assert env.delete(url).status_code == 404
+
+
+def test_furnace_and_ducts(env):
+    line = {"type": "supply", "width": 20, "height": 8, "points": [[0, 0], [50, 0], [50, 40]]}
+    assert env.put("/api/house/furnace", json={"x": 1, "y": 2}).status_code == 403
+    assert env.post("/api/house/ducts", json=line).status_code == 403
+    unlock(env)
+    for bad in ({"points": [[0, 0]]}, {"width": 0}, {"type": "gas"}, {"points": [[0, 0], [1]]}):
+        assert env.post("/api/house/ducts", json={**line, **bad}).status_code == 422, bad
+    env.put("/api/house/furnace", json={"x": 1, "y": 2}).raise_for_status()
+    made = env.post("/api/house/ducts", json=line).raise_for_status().json()
+    url = f"/api/house/ducts/{made['id']}"
+    assert env.put(url, json={**line, "width": 16}).json()["width"] == 16
+    vents = env.get("/api/state").json()["house"]["vents"]
+    assert vents["furnace"] == {"x": 1, "y": 2} and [d["width"] for d in vents["ducts"]] == [16]
+    env.delete(url).raise_for_status()
     assert env.delete(url).status_code == 404
 
 

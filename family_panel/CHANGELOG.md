@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.0
+- Furnace and ducts: Heating vents > Mark vents > Furnace and ducts. Mark the furnace and draw the main supply and return ducts. The plan shows them with a pipe to each vent, and rooms far from the furnace are given less air.
+- Vent estimates now count friction in the pipes, so a large grille on a small pipe no longer looks better than it is.
+- Heating vents points out a cold room with no supply, and pipes that look small for the system.
+
 ## 0.9.0
 - Import a calendar from a PDF, such as the month a school sends home: Calendar > Import PDF. It reads the events and their dates, you check them and pick whose calendar they go on, and Undo takes them back off.
 

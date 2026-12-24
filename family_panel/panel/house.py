@@ -79,7 +79,7 @@ class House:
         except (OSError, ValueError, TypeError):
             self.front = None
         self.vents_file = folder / "house-vents.json"
-        self.vents: dict = {"vents": [], "dampers": [], "tons": 3}
+        self.vents: dict = {"vents": [], "dampers": [], "tons": 3, "furnace": None, "ducts": []}
         try:
             self.vents |= json.loads(self.vents_file.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -156,6 +156,14 @@ class House:
         vent.update(new)
         self.save_vents()
         return vent
+
+    def put_duct(self, duct: dict | None, new: dict) -> dict:
+        if duct is None:
+            duct = {"id": uuid.uuid4().hex[:12]}
+            self.vents["ducts"].append(duct)
+        duct.update(new)
+        self.save_vents()
+        return duct
 
     def save(self) -> None:
         self._write(self.marks_file, json.dumps(self.marks, indent=1))

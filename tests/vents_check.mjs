@@ -39,6 +39,20 @@ const none = run([]);
 assert.ok(none.rooms.every((r) => r.grade === "none" && r.flow === 0) && none.returns.count === 0);
 assert.ok(run([vent("1", 60), vent("9", 60, { type: "return", width: 20, height: 14 })]).returns.have === 280);
 
+// Ducts: the same two vents, one beside the furnace and one at the far end of a small duct.
+const line = (more = {}) => ({ id: "m", type: "supply", width: 8, height: 6, points: [[60, 40], [1260, 40]], ...more });
+const along = (more, extra = {}) => balance(model, { vents: [vent("1", 60), vent("2", 240)], dampers: [], tons: 2, furnace: { x: 60, y: 40 }, ducts: [line(more)], ...extra }, set);
+const far = along({ points: [[60, 40], [240, 40]] }), wide = along({ width: 30, height: 10, points: [[60, 40], [240, 40]] });
+assert.ok(far.rooms[0].flow > far.rooms[1].flow + 5 && Math.abs(far.total - far.rooms[0].flow - far.rooms[1].flow) < 1, "the far room gets less");
+assert.ok(far.rooms[1].flow < wide.rooms[1].flow && wide.rooms[0].flow - wide.rooms[1].flow < 10, "a larger duct evens it out");
+assert.ok(Math.round(far.vents[1].link.feet) === 17 && Math.abs(far.mains[0].cfm - 800) < 1 && far.mains[0].fpm > 2000);
+const split = along({ points: [[60, 40], [150, 40]] }, { ducts: [line({ points: [[60, 40], [150, 40]] }), line({ id: "n", points: [[240, 100], [150, 100], [150, 40]] })] });
+assert.ok(split.ducts.lines.supply[1].parent?.id === "m" && split.vents[1].link.duct.id === "n" && Math.abs(split.mains[0].cfm - 800) < 1 && split.mains[1].cfm < 500, "a duct can branch from another");
+const metered = balance(model, { vents: [vent("1", 60, { fpm: 300 }), vent("2", 240, { fpm: 600 })], dampers: [], tons: 2, furnace: { x: 60, y: 40 }, ducts: [line()] }, set);
+assert.ok(Math.abs(metered.rooms[1].flow - 125) < 2, "readings still win");
+const big = run([vent("1", 60, { width: 14, height: 8, pipe: 5 }), vent("2", 240, { width: 8, height: 4, pipe: 5 })]);
+assert.ok(big.rooms[0].flow < big.rooms[1].flow * 1.15, "the pipe decides, not the grille");
+
 // The picture: air blown in on the west side is drawn back on the east side.
 const map = survey(floor), open = new Set([1]);
 const flow = solve(map, { open, fans: new Set(), blown: new Map([[0, 100], [1, -100]]), wind: 0, from: 0, front: 0, warmth: 0 });

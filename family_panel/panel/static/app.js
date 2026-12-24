@@ -447,7 +447,8 @@ async function drawPlan() {
   const stage = $("#stage");
   if (!stage) return;
   if (plan.view.host.parentNode !== stage) stage.replaceChildren(plan.view.host);
-  plan.view.show({ model: plan.model, floor: plan.floor, air: plan.airflow ? air.view : plan.venting ? duct.view : null, marks: plan.venting ? duct.marks : S.house.marks, editing: plan.editing, tall: plan.tall && !plan.level, level: plan.level });
+  stage.classList.toggle("laying", !!duct.draft || plan.placing === "furnace");  // taps go through the vents to the plan
+  plan.view.show({ model: plan.model, floor: plan.floor, air: plan.airflow ? air.view : plan.venting ? duct.view : null, ducts: plan.venting ? ductLines() : null, marks: plan.venting ? duct.marks : S.house.marks, editing: plan.editing, tall: plan.tall && !plan.level, level: plan.level });
 }
 const levelKey = () => `<button class="btn" data-do="planlevel" aria-pressed="${plan.level}">Plan view</button>`;
 
@@ -544,7 +545,7 @@ function windSheet() {
 const setWind = (change) => { air.wind = { ...airNow().wind, ...change }; draw(); windSheet(); };
 
 // Heating and cooling: where air is blown in and drawn back, how the rooms share it, and which dampers to try.
-const duct = { key: "", view: null, marks: [], out: null, cooling: null };
+const duct = { draft: null, lines: null, look: "", key: "", view: null, marks: [], out: null, cooling: null };
 const PLACES = { floor: "In the floor", low: "Low on the wall", high: "High on the wall", ceiling: "In the ceiling" };
 const TURNS = { 100: "Open", 75: "¾ open", 50: "½ open", 25: "¼ open", 0: "Closed" };
 const cfm = (n) => `${Math.round(n / 5) * 5} CFM`;
@@ -571,27 +572,75 @@ function ventNow() {
   flow.spots = spots;
   Object.assign(duct, {
     key, out, view: { ...flow, spouts: blown.map((x) => x.spot), rooms: out.rooms.filter((r) => r.floor === floor.id), flow: plan.tools.field(map, flow) },
-    marks: out.vents.map((x) => ({ id: x.id, kind: x.type, floor: x.floor, x: x.x, y: x.y, name: x.type === "return" ? "Return" : cfm(x.cfm), label: x.type === "return" ? "Return" : "Supply" })),
+    marks: out.vents.map((x) => ({ id: x.id, kind: x.type, floor: x.floor, x: x.x, y: x.y, name: x.type === "return" ? "Return" : cfm(x.cfm), label: x.type === "return" ? "Return" : "Supply" })).concat(v.furnace ? [{ id: "furnace", kind: "furnace", floor: plan.floor, ...v.furnace, name: "Furnace", label: "Heating system" }] : []),
   });
   return out;
+}
+// The main ducts as drawn, and a straight guess at the pipe from the nearest one to each vent.
+function ductLines() {
+  const { lines, links } = ventNow().ducts, look = JSON.stringify([duct.key, duct.draft]);
+  if (look !== duct.look) {
+    duct.look = look; duct.lines = S.house.vents.ducts.map((d) => ({ type: d.type, points: d.points, wide: d.width }));
+    for (const v of S.house.vents.vents) { const l = links.get(v.id); if (l) duct.lines.push({ type: v.type, wide: 5, points: [[v.x, v.y], l.at] }); }
+    if (duct.draft?.points.length) duct.lines.push({ ...duct.draft, wide: 8, draft: true });
+  }
+  return duct.lines;
+}
+const DUCTS = { supply: "Supply duct", return: "Return duct" }, ductFeet = (d) => Math.round(d.points.slice(1).reduce((n, [x, y], i) => n + Math.hypot(x - d.points[i][0], y - d.points[i][1]), 0) / 12);
+function ductsSheet() {
+  const { furnace, ducts } = S.house.vents, mains = new Map(ventNow().mains.map((m) => [m.id, m]));
+  open(`<h1>Furnace and ducts</h1><p>Mark the furnace, then draw the main ducts. The panel works out the pipe from the nearest one to each vent.</p>
+    <button class="row" data-do="ductdraw" data-type="furnace"><span class="grow"><b>${furnace ? "Move the furnace" : "Place the furnace"}</b><small>Tap where it stands</small></span><b>›</b></button>
+    ${Object.entries(DUCTS).map(([t, l]) => `<button class="row" data-do="ductdraw" data-type="${t}"><span class="grow"><b>Draw a ${l.toLowerCase()}</b><small>Tap each end and each corner</small></span><b>›</b></button>`).join("")}
+    ${ducts.length ? `<h3>On the plan</h3>${ducts.map((d) => `<button class="row" data-do="ductedit" data-id="${d.id}"><span class="grow"><b>${DUCTS[d.type]}</b><small>${d.width} × ${d.height} in, ${ductFeet(d)} feet${mains.has(d.id) ? ` · about ${cfm(mains.get(d.id).cfm)}` : ""}</small></span><b>›</b></button>`).join("")}` : ""}
+    <div class="btns"><button class="btn" data-do="close">Close</button></div>`, true);
+}
+let ducting = null;  // the duct on the sheet
+function ductSheet(d) {
+  ducting = d;
+  open(`<h1>${DUCTS[d.type]}</h1><p>${ductFeet(d)} feet long. Measure the outside of the metal, or leave these if you're not sure yet.</p>
+    <div class="pair"><label>Width (in)<input id="duct-width" type="number" inputmode="decimal" min="3" max="60" step="any" value="${d.width}"></label><label>Height (in)<input id="duct-height" type="number" inputmode="decimal" min="3" max="60" step="any" value="${d.height}"></label></div>
+    <p class="error" hidden></p><div class="btns">${d.id ? '<button class="btn danger" data-do="ductremove">Remove</button>' : '<button class="btn" data-do="ductcancel">Discard</button>'}<button class="btn go" data-do="ductsave">Save</button></div>
+    ${d.id ? '<div class="btns"><button class="btn" data-do="close">Cancel</button></div>' : ""}`, true);
+}
+function saveDuct() {
+  const [width, height] = ["width", "height"].map((k) => Number($(`#duct-${k}`, sheet).value)), err = $(".error", sheet), { id, type, points } = ducting;
+  if (![width, height].every((n) => n >= 3 && n <= 60)) { err.textContent = "Enter the duct's width and height in inches, from 3 to 60."; err.hidden = false; return; }
+  asGrownUp(async () => {
+    if (await attempt(() => api(id ? "PUT" : "POST", id ? `api/house/ducts/${id}` : "api/house/ducts", { type, width, height, points }))) { duct.draft = null; plan.placing = null; if (sheet.open) sheet.close(); toast("Duct saved"); }
+    refresh(false);
+  });
+}
+// A point of a duct being drawn. A supply starts at the furnace; a return stays where it is tapped, so it can run beside the supply. Later points line up straight along or across from the last point.
+function drawTo(x, y) {
+  const { type, points } = duct.draft, f = S.house.vents.furnace, last = points.at(-1);
+  if (f && type === "supply" && !points.length && Math.hypot(x - f.x, y - f.y) < 36) [x, y] = [f.x, f.y];
+  if (last) { const dx = Math.abs(x - last[0]), dy = Math.abs(y - last[1]); if (Math.max(dx, dy) < 6) return; if (dy < dx * 0.18) y = last[1]; else if (dx < dy * 0.18) x = last[0]; }
+  points.push([x, y]); draw();
 }
 const SHARES = { low: "Too little", right: "About right", high: "Extra", none: "No supply" };
 function ventPage() {
   const out = ventNow(), floors = plan.model.floors, turn = out.dampers.filter((d) => d.try !== d.open), cooling = duct.cooling ?? (S.climate?.action === "cooling" || S.climate?.mode === "cool");
   const levels = floors.length > 1 ? floors.map((f) => `<button class="btn" data-do="planfloor" data-id="${esc(f.id)}" aria-pressed="${f.id === plan.floor}">${esc(f.name)}</button>`).join("") : "";
-  const bar = plan.editing ? `${levels}<button class="btn go" data-do="ventadd" data-type="supply" aria-pressed="${plan.placing === "supply"}">Add supply</button><button class="btn go" data-do="ventadd" data-type="return" aria-pressed="${plan.placing === "return"}">Add return</button>${levelKey()}<button class="btn" data-do="planhome">Reset view</button><button class="btn" data-do="planedit">Done</button>`
+  const bar = duct.draft ? `<button class="btn go" data-do="ductdone" ${duct.draft.points.length > 1 ? "" : "disabled"}>Finish duct</button><button class="btn" data-do="ductundo" ${duct.draft.points.length ? "" : "disabled"}>Undo point</button><button class="btn" data-do="ductcancel">Cancel</button><button class="btn" data-do="planhome">Reset view</button>`
+    : plan.editing ? `${levels}<button class="btn go" data-do="ventadd" data-type="supply" aria-pressed="${plan.placing === "supply"}">Add supply</button><button class="btn go" data-do="ventadd" data-type="return" aria-pressed="${plan.placing === "return"}">Add return</button><button class="btn" data-do="ducts">Furnace and ducts</button>${levelKey()}<button class="btn" data-do="planhome">Reset view</button><button class="btn" data-do="planedit">Done</button>`
     : `${levels}<button class="btn" data-do="ventseason">${cooling ? "Cooling" : "Heating"}</button><button class="btn" data-do="ventsystem">${S.house.vents.tons} ton system</button>${levelKey()}<button class="btn" data-do="planhome">Reset view</button><button class="btn" data-do="planedit">Mark vents</button>`;
-  const hint = plan.editing ? plan.placing ? `Now tap where the ${plan.placing} is.` : "Add a supply (blows air out) or a return (draws it back), then tap where it is. Scroll or pinch to zoom in first. Drag a vent to move it, or tap it to change it."
+  const hint = duct.draft ? `Tap where the ${duct.draft.type} duct ${duct.draft.points.length ? "turns or ends, then Finish duct" : "starts, by the furnace"}.` : plan.editing ? plan.placing ? `Now tap where the ${plan.placing} is.` : "Add a supply (blows air out) or a return (draws it back), then tap where it is. Scroll or pinch to zoom in first. Drag a vent to move it, or tap it to change it."
     : out.supplies ? `Sharing about ${cfm(out.total)} between ${plural(out.supplies, "supply", "supplies")}. ${out.measured === out.supplies ? "Based on your readings." : out.measured ? `${out.measured} of ${out.supplies} measured.` : "Estimated from grille and pipe sizes."}` : "Tap Mark vents to put your supplies and returns on the plan.";
   const list = out.rooms.filter((r) => r.supplies).sort((a, b) => a.flow / a.need - b.flow / b.need).map((r) => `<button class="row" data-do="ventroom" data-key="${esc(r.key)}"><span class="grow"><b>${esc(r.name)}</b><small>Gets ${cfm(r.flow)}, needs about ${cfm(r.need)}${r.temp == null ? "" : ` · ${Math.round(r.temp)}°`}</small>
     <span class="airbar ${{ low: "poor", high: "some" }[r.grade] || ""}"><i style="width:${Math.round(Math.min(100, r.flow / r.need * 50))}%"></i></span></span><b>${SHARES[r.grade]}</b></button>`).join("");
+  const cold = out.rooms.filter((r) => !r.supplies && r.temp != null && out.target != null && (cooling ? r.temp - out.target : out.target - r.temp) >= 3);
+  const missing = cold.map((r) => `<p class="warn">${esc(r.name)} reads ${Math.round(r.temp)}° and has no supply marked. Without one, nothing ${cooling ? "cools" : "heats"} it directly, and no damper will fix that.</p>`).join("");
+  const fast = out.mains.filter((m) => m.fpm > 1000), small = out.carries < out.total * 0.75 && out.measured < out.supplies;
+  const pipes = out.supplies ? `<h2 class="gap">Pipes</h2><p>${small ? `The pipes you marked quietly carry about ${cfm(out.carries)} in all, but a ${S.house.vents.tons} ton system moves about ${cfm(out.total)}. Check the pipe sizes, the system size, and whether a supply is missing. If they're all right, the pipes are small for the system.` : "The pipes are large enough for the system."}${fast.length ? ` Air enters the main supply duct at about ${Math.round(Math.max(...fast.map((m) => m.fpm)) / 50) * 50} feet a minute. Over 900 is fast for a house, so it may be noisy or too small.` : ""}</p>
+    ${S.house.vents.furnace && out.mains.length ? "" : '<p class="muted">To count the distance from the furnace, tap Mark vents, then Furnace and ducts.</p>'}` : "";
   const none = out.rooms.filter((r) => !r.supplies).map((r) => r.name), { have, want, count } = out.returns;
   const dampers = out.dampers.length ? `<h2 class="gap">Dampers</h2>${out.dampers.map((d) => `<button class="row" data-do="damper" data-id="${d.id}"><span class="grow"><b>${esc(d.name)}</b><small>${esc([...d.rooms].map((r) => r.name).join(", "))} · now ${TURNS[d.open].toLowerCase()}</small></span><b>${d.try === d.open ? "Leave it" : `Try ${TURNS[d.try].toLowerCase()}`}</b></button>`).join("")}
     <p class="muted">${out.tight ? "Too many dampers are shut, which strains the blower. Open some first. " : ""}${turn.length ? "Turn them by hand a quarter at a time, wait a day, then note where they are here." : "Nothing here suggests a change."}</p>` : "";
   const returns = out.supplies ? `<h2 class="gap">Returns</h2><p>${count ? `${plural(count, "return")}, ${Math.round(have)} square inches in all. This system would like about ${Math.round(want / 10) * 10}. ${have < want * 0.8 ? "<b>That looks small.</b> Every room gets less air when the blower can't draw enough back." : "That looks like enough."}` : "Mark your returns to check that they're large enough."}</p>` : "";
   return `<header><h1>Heating vents</h1><button class="btn" data-do="venting">‹ 3D house</button></header><div class="btns tools slim">${bar}</div><p class="muted" role="status">${hint}</p>
-    <div class="airview"><div id="stage"></div><section>${list ? `<h2>Room by room</h2>${list}${none.length ? `<p class="muted">No supply marked: ${esc(none.join(", "))}.</p>` : ""}` : ""}${dampers}${returns}
-    <p class="muted">An estimate. It can't see how long or crooked the pipes are, so a reading at each supply helps the most.</p></section></div>`;
+    <div class="airview"><div id="stage"></div><section>${missing}${list ? `<h2>Room by room</h2>${list}${none.length ? `<p class="muted">No supply marked: ${esc(none.join(", "))}.</p>` : ""}` : ""}${dampers}${pipes}${returns}
+    <p class="muted">An estimate. It assumes ordinary bends and no leaks, so a reading at each supply helps the most.</p></section></div>`;
 }
 function ventRoomSheet(key) {
   const r = ventNow().rooms.find((q) => q.key === key);
@@ -599,7 +648,7 @@ function ventRoomSheet(key) {
   const mine = duct.out.vents.filter((v) => v.room === r);
   open(`<h1>${esc(r.name)}</h1><p>${r.supplies ? `Gets about ${cfm(r.flow)} and needs about ${cfm(r.need)}. ${r.grade === "right" ? "That's about right." : r.grade === "low" ? "That's too little." : "That's more than it needs."}${Math.abs(r.later - r.flow) > 8 ? ` With the dampers as suggested: ${cfm(r.later)}.` : ""}` : "No supply is marked here."}</p>
     ${r.supplies && !r.returns ? '<p class="muted">There is no return in here, so air has to leave through the doorway. A shut door cuts the flow.</p>' : ""}
-    ${mine.map((v) => `<button class="row" data-do="vent" data-id="${v.id}"><span class="grow"><b>${v.type === "supply" ? "Supply" : "Return"}, ${PLACES[v.place].toLowerCase()}</b><small>${v.width} × ${v.height} in · ${cfm(v.cfm)}${v.gate ? ` · ${esc(v.gate.name)}` : ""}</small></span><b>›</b></button>`).join("")}
+    ${mine.map((v) => `<button class="row" data-do="vent" data-id="${v.id}"><span class="grow"><b>${v.type === "supply" ? "Supply" : "Return"}, ${PLACES[v.place].toLowerCase()}</b><small>${v.width} × ${v.height} in · ${cfm(v.cfm)}${v.link ? ` · ${Math.round(v.link.feet)} ft from the furnace` : ""}${v.gate ? ` · ${esc(v.gate.name)}` : ""}</small></span><b>›</b></button>`).join("")}
     <div class="btns"><button class="btn" data-do="close">Close</button></div>`, true);
 }
 let venting = null;  // the vent on the sheet
@@ -651,6 +700,8 @@ function switchMarks(list, on) {
   draw();
 }
 function tapMark(id) {
+  if (duct.draft) return;
+  if (plan.venting && id === "furnace") return ductsSheet();
   if (plan.venting) { const v = S.house.vents.vents.find((q) => q.id === id); if (v) ventSheet(v); return; }
   const m = findMark(id);
   if (!m) return;
@@ -670,6 +721,8 @@ function tapRoom(lights, name) {
 }
 function placeMark(x, y) {
   if (plan.venting) {
+    if (duct.draft) return drawTo(x, y);
+    if (plan.placing === "furnace") return saveFurnace({ x, y });
     if (!plan.placing) return toast("Choose Add supply or Add return first");
     const supply = plan.placing === "supply", last = S.house.vents.vents.findLast((v) => v.type === plan.placing) || { place: supply ? "floor" : "low", width: supply ? 10 : 20, height: supply ? 4 : 14, pipe: 6 };
     return ventSheet({ type: plan.placing, place: last.place, width: last.width, height: last.height, pipe: last.pipe, fpm: null, damper: null, floor: plan.floor, x, y });
@@ -683,7 +736,9 @@ function placeMark(x, y) {
     plan.placing = null; toast(`${d.name} is on the plan`); refresh(false);
   });
 }
+const saveFurnace = (at) => asGrownUp(async () => { if (await attempt(() => api("PUT", "api/house/furnace", at))) { plan.placing = null; if (sheet.open) sheet.close(); toast("Furnace saved"); } refresh(false); });
 function saveMark(id, change) {
+  if (plan.venting && id === "furnace") return saveFurnace(change);
   if (plan.venting) return sendVent(id, { ...ventBody(S.house.vents.vents.find((v) => v.id === id)), ...change });
   const { name, kind, floor, x, y } = findMark(id);
   asGrownUp(async () => { if (await attempt(() => api("PUT", `api/house/marks/${id}`, { name, kind, floor, x, y, ...change })) && sheet.open) sheet.close(); refresh(false); });
@@ -1275,14 +1330,22 @@ function goTo(path) {  // move Home Assistant itself to another sidebar page
 // ---- taps -------------------------------------------------------------------
 const findJob = (id) => S.upkeep.jobs.find((j) => j.id === id);
 const ACT = {
-  tab: (d) => { tab = d.tab; plan.editing = plan.airflow = plan.venting = false; plan.placing = null; choosing = false; picked.clear(); history.replaceState(null, "", "#" + tab); scrollTo(0, 0); draw(); if (tab === "Calendar") refresh(); },
+  tab: (d) => { tab = d.tab; plan.editing = plan.airflow = plan.venting = false; plan.placing = duct.draft = null; choosing = false; picked.clear(); history.replaceState(null, "", "#" + tab); scrollTo(0, 0); draw(); if (tab === "Calendar") refresh(); },
   close: () => sheet.close(),
   watch: () => openDoor(),
   cam: (d) => openDoor(0, S.cameras.find((c) => c.id === d.id)),
   closedoor: closeDoor,
   airflow: () => { plan.airflow = !plan.airflow; if (plan.model) draw(); },
-  venting: () => { plan.venting = !plan.venting; plan.editing = false; plan.placing = null; if (plan.model) draw(); },
+  venting: () => { plan.venting = !plan.venting; plan.editing = false; plan.placing = duct.draft = null; if (plan.model) draw(); },
   ventadd: (d) => { plan.placing = d.type; draw(); },
+  ducts: ductsSheet,
+  ductdraw: (d) => { sheet.close(); duct.draft = d.type === "furnace" ? null : { type: d.type, points: [] }; plan.placing = d.type === "furnace" ? "furnace" : null; if (!plan.editing) ACT.planedit(); draw(); },
+  ductundo: () => { duct.draft.points.pop(); draw(); },
+  ductcancel: () => { duct.draft = null; if (sheet.open) sheet.close(); draw(); },
+  ductdone: () => { const last = S.house.vents.ducts.findLast((x) => x.type === duct.draft.type); ductSheet({ ...duct.draft, width: last?.width ?? 20, height: last?.height ?? 8 }); },
+  ductedit: (d) => ductSheet(S.house.vents.ducts.find((x) => x.id === d.id)),
+  ductsave: saveDuct,
+  ductremove: () => { const { id } = ducting; asGrownUp(async () => { if (await attempt(() => api("DELETE", `api/house/ducts/${id}`))) { sheet.close(); toast("Duct removed"); } refresh(false); }); },
   ventroom: (d) => ventRoomSheet(d.key),
   vent: (d) => ventSheet(S.house.vents.vents.find((v) => v.id === d.id)),
   ventsave: saveVent,

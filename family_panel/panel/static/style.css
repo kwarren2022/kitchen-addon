@@ -218,10 +218,13 @@ html:has(#idle:not([hidden])) { overflow: hidden; }  /* no bright scroll bar in 
 @media (min-width: 720px) { .airview.lower #stage { height: calc(100dvh - 300px); } }
 @media (min-width: 1000px) { .airview.lower section { max-height: calc(100dvh - 300px); } }
 .spot.supply .ball { background: #a3471c; }
+.spot.furnace .ball { background: #6b2f8a; }
 .spot.return .ball { background: #14608a; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .editing .spot { cursor: grab; touch-action: none; }
 .editing .spot .ball { border-style: dashed; }
+.laying .spot { pointer-events: none; }
+.laying .spot:not(.furnace) { opacity: .4; }
 @media (max-width: 719px) {
   #stage { height: calc(100dvh - 350px); }
   .slim { gap: 6px; }

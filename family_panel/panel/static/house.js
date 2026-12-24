@@ -9,6 +9,7 @@ const ICONS = {
   fan: "M12 12c-6-1-7-8-2-8 3 0 3 4 2 8zM12 12c6 1 7 8 2 8-3 0-3-4-2-8zM12 12c1-6 8-7 8-2 0 3-4 3-8 2zM12 12c-1 6-8 7-8 2 0-3 4-3 8-2z",
   speaker: "M6 3h12v18H6zM12 7v.01M12 11a3 3 0 100 6 3 3 0 000-6z", temperature: "M10 14V5a2 2 0 014 0v9a4 4 0 11-4 0z",
   supply: "M4 20h16M12 16V4M7 9l5-5 5 5", return: "M4 20h16M12 4v12M7 11l5 5 5-5",
+  furnace: "M12 3c1 4 6 6 6 11a6 6 0 01-12 0c0-3 2-4 2-7 2 1 3 2 3 4 1-2 2-4 1-8z",
   camera: "M3 8h12v9H3zM15 11l6-3v9l-6-3z",
 };
 
@@ -56,7 +57,7 @@ export function createHouse(on) {
     return new T.CanvasTexture(c);
   })();
 
-  let model = null, floor = null, marks = [], editing = false, tall = false, level = false, dark = null, rooms = [], glows = [], pins = new Map(), names = [], wanted = 0, drag = null;
+  let model = null, floor = null, marks = [], editing = false, tall = false, level = false, dark = null, rooms = [], glows = [], pins = new Map(), names = [], wanted = 0, drag = null, pipes = null, laid = [];
 
   // ---- airflow: streaks that drift the way the air would
   const still = matchMedia("(prefers-reduced-motion: reduce)");
@@ -248,6 +249,21 @@ export function createHouse(on) {
     });
   }
 
+  // Ducts lie flat and show through the walls, since most of them run under the floor.
+  function lay() {
+    for (const m of laid) { plan.remove(m); m.geometry.dispose(); m.material.dispose(); }
+    laid = [];
+    for (const { type, points, wide, draft } of pipes || []) {
+      const material = () => new T.MeshBasicMaterial({ color: type === "supply" ? "#c4551f" : "#1f6f9e", transparent: true, opacity: draft ? 0.9 : wide > 6 ? 0.55 : 0.7, depthTest: false });
+      const put = (geometry, x, y, turn = 0) => { const m = add(geometry, material(), 1); m.position.set(x, y, 1); m.rotation.z = turn; m.renderOrder = 1; laid.push(m); };
+      for (let i = 1; i < points.length; i++) {
+        const [a, b] = points[i - 1], [c, d] = points[i];
+        put(new T.PlaneGeometry(Math.hypot(c - a, d - b), wide), (a + c) / 2, (b + d) / 2, Math.atan2(d - b, c - a));
+      }
+      if (draft) for (const [x, y] of points) put(new T.CircleGeometry(9, 20), x, y);
+    }
+  }
+
   // A lit room gets a warm floor. A light outside gets a pool of light on the ground.
   function light() {
     for (const g of glows) { plan.remove(g); g.geometry.dispose(); g.material.dispose(); }
@@ -286,7 +302,7 @@ export function createHouse(on) {
         el.innerHTML = '<span class="ball"></span><span class="tag"></span>';
         pins.set(m.id, el); layer.append(el);
       }
-      if (m.kind === "supply" || m.kind === "return") {
+      if (m.kind === "supply" || m.kind === "return" || m.kind === "furnace") {
         el.className = `spot ${m.kind}`; el.setAttribute("aria-label", `${m.label}, ${m.name}. Change`);
         const icon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[m.kind]}"/></svg>`;
         if (el.dataset.ball !== icon) { el.firstChild.innerHTML = icon; el.dataset.ball = icon; }
@@ -353,7 +369,7 @@ export function createHouse(on) {
 
   return {
     host, home,
-    show(next) {  // { model, floor, marks, editing, tall, level, air }
+    show(next) {  // { model, floor, marks, editing, tall, level, air, ducts }
       const isDark = matchMedia("(prefers-color-scheme: dark)").matches, was = floor;
       const rebuild = next.model !== model || next.floor !== floor?.id || next.tall !== tall || Boolean(next.level) !== level || isDark !== dark, turned = Boolean(next.level) !== level;
       ({ model, editing, tall } = next); dark = isDark;
@@ -363,6 +379,7 @@ export function createHouse(on) {
       host.classList.toggle("editing", editing);
       if (rebuild) build();
       if (rebuild || next.air !== shown) { shown = next.air; setAir(shown); }
+      if (rebuild || next.ducts !== pipes) { pipes = next.ducts; if (rebuild) laid = []; lay(); }
       light();
       drawPins();
       if (!was) resize();
