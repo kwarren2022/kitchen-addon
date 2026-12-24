@@ -327,6 +327,15 @@ input:not([type=checkbox]), select, textarea {
 .pad .word { font-size: 16px; }
 .pin { font-size: 22px; min-height: 32px; letter-spacing: 6px; }
 .recipe li { margin-bottom: 8px; }
+.dinner { display: flex; align-items: center; gap: 6px; }
+.dinner .row { flex: 1; min-width: 0; }
+.row small strong, .recipe .muted strong { color: var(--ink); }
+.tonight { width: 100%; }
+.recipe :is(.days, .tonight) + h2 { margin-top: 18px; }
+.days { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 8px 0; }
+.days .btn { padding: 4px 8px; }
+.days :is(b, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.days small { font-size: 13px; }
 .hero { width: 100%; max-height: 220px; object-fit: cover; border-radius: 14px; margin-bottom: 12px; }
 #toast {
   position: fixed; left: 50%; bottom: calc(80px + var(--safe-b)); transform: translateX(-50%); z-index: 21;
@@ -334,6 +343,8 @@ input:not([type=checkbox]), select, textarea {
   max-width: 90vw;
 }
 #toast:empty { display: none; }
+#toast:has(button) { display: flex; align-items: center; gap: 14px; padding: 6px 8px 6px 18px; width: max-content; }
+#toast button { flex: none; min-height: 46px; padding: 0 18px; border-radius: 10px; font-weight: 800; background: var(--sticker); color: var(--sticker-ink); }
 
 @media (max-width: 480px) {
   header h1 { font-size: 24px; }
@@ -406,12 +417,10 @@ input:not([type=checkbox]), select, textarea {
 .board .job > .grow { min-height: 48px; padding: 5px 0 5px 12px; }
 .board .btn { min-height: 44px; }
 .board .photo { width: 38px; height: 38px; margin-left: -4px; }
-.board [data-do="meal"] { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0; align-content: center; line-height: 1.2; }  /* cooking time under the name, so more recipes fit */
-.board [data-do="meal"] .photo { grid-row: 1 / 3; margin-right: 10px; }
-.board [data-do="meal"] :is(b, small) { grid-column: 2; }
-.board [data-do="meal"] b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.board [data-do="meal"] small:empty { display: none; }
-.board [data-do="meal"]:has(small:empty) b { grid-row: 1 / 3; align-self: center; }
+.board [data-do="meal"] { line-height: 1.2; }
+.board [data-do="meal"] b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }  /* one line each, so more recipes fit */
+.board .dinner .photo { width: 56px; height: 56px; }
+.board .dinner .row b { font-size: 20px; white-space: normal; }
 .board .next { min-height: 92px; padding: 12px 18px; margin-bottom: 12px; }
 .board .next.quiet { min-height: 60px; }
 .board .next b { font-size: 24px; }

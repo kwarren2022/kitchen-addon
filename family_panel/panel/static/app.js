@@ -28,7 +28,7 @@ let tab = [...Object.keys(TABS), "Photos", "Plan"].includes(location.hash.slice(
 let month = "", day = "";           // "2026-12", "2026-12-22"
 let hidden = new Set(JSON.parse(localStorage.getItem("fp-hidden") || "[]"));
 const loaded = { soon: null, month: null };  // {key, events, problems}
-let online = true, wantedTemp = null, tempTimer = 0;
+let online = true, wantedTemp = null, askedTemp = null;
 
 // ---- wall screens. A wide landscape screen gets a layout drawn for 1280 by 720 and enlarged to fill it, so the
 // text is as big on the wall whatever pixel size the device reports. Style sheet rules for it start with .wall.
@@ -97,10 +97,10 @@ async function api(method, path, body) {
   return out;
 }
 let toastTimer;
-function toast(text, stay = false) {
-  $("#toast").textContent = text;
+function toast(text, stay = false, button = "") {
+  $("#toast").innerHTML = esc(text) + button;
   clearTimeout(toastTimer);
-  if (!stay) toastTimer = setTimeout(() => { $("#toast").textContent = ""; }, 4500);
+  if (!stay) toastTimer = setTimeout(() => { $("#toast").textContent = ""; }, button ? 10000 : 4500);
 }
 const attempt = async (fn) => { try { return await fn() ?? true; } catch (e) { toast(e.message); return null; } };
 
@@ -932,6 +932,7 @@ async function remindSheet() {
 
 // ---- screens ----------------------------------------------------------------
 const choreRow = (c) => `<button class="row ${c.done ? "on" : ""}" role="checkbox" aria-checked="${c.done}" data-do="chore" data-id="${esc(c.id)}"><span class="box" aria-hidden="true">✓</span><span class="grow chore">${esc(c.name)}</span>${c.points != null ? `<span class="pts ${c.done ? "dim" : ""}">${c.points} ★</span>` : ""}</button>`;
+const ticked = new Map();  // chore id: until when it can be unticked without the PIN (the server decides)
 const lightRow = (l) => l.state == null ? `<div class="row"><b class="grow">${esc(l.name)}</b><small>Offline</small></div>`
   : `<button class="row ${l.state === "on" ? "on" : ""}" role="switch" aria-checked="${l.state === "on"}" data-do="light" data-id="${esc(l.id)}"><b class="grow">${esc(l.name)}</b><span class="sw"></span></button>`;
 const MODE = { heat: "Heat", cool: "Cool", off: "Off", heat_cool: "Auto", auto: "Auto", fan_only: "Fan", dry: "Dry" };
@@ -964,7 +965,7 @@ function board() {
   return `${band()}<div class="board">
     <section><h2 class="sr">Coming up</h2>${soon ? nextUp(today) : ""}${problems(soon)}<div data-fit>${soon ? days.map(([d, e]) => `<h3>${dayName(d)}</h3>${e.map((x) => slotRow(x, d)).join("")}`).join("") || (soon.error ? "" : '<p class="muted">Nothing planned in the next 8 days.</p>') : '<p class="muted">Loading…</p>'}</div>${more("Calendar")}</section>
     ${chores || jobs ? `<section>${chores}${jobs}</section>` : ""}
-    <section><h2>Want to cook</h2>${mealsView()}${house.trim() ? `<h2 class="gap">House</h2>${house}` : ""}</section></div>`;
+    <section><h2>${mealsTitle()}</h2>${mealsView()}${house.trim() ? `<h2 class="gap">House</h2>${house}` : ""}</section></div>`;
 }
 
 const VIEWS = {
@@ -984,7 +985,7 @@ const VIEWS = {
       <section>${next}<h2>Coming up</h2>${problems(soon)}
         ${soon ? list.map(([d, e]) => `<h3>${dayName(d)}</h3>${e.map(eventRow).join("") || '<p class="muted">Nothing planned.</p>'}`).join("") : '<p class="muted">Loading…</p>'}</section>
       ${S.kids.length || jobs ? `<section>${S.kids.length ? `<h2>Chores left today</h2>${kids}` : ""}${jobs}</section>` : ""}
-      <section><h2>Want to cook</h2>${mealsView()}${houseLine()}</section>
+      <section><h2>${mealsTitle()}</h2>${mealsView()}${houseLine()}</section>
     </div>`;
   },
 
@@ -1100,11 +1101,19 @@ const VIEWS = {
   },
 };
 
+// Dinner tonight on its own once it's picked, otherwise everything on the list: the days first, then the rest.
+const tonight = () => meals?.recipes.find((r) => r.day === S.today);
+const mealsTitle = () => tonight() || meals?.cooked ? "Dinner tonight" : "Want to cook";
+const mealDay = (d) => d === S.today ? "Tonight" : d === addDays(S.today, 1) ? "Tomorrow" : fmt(d, { weekday: "long" });
+const byDay = () => [...meals.recipes].sort((a, b) => (a.day || "9").localeCompare(b.day || "9"));
+const mealRow = (r, day = true) => { const under = [day && r.day ? `<strong>${mealDay(r.day)}</strong>` : "", time(r).trim()].filter(Boolean).join(" · "); return `<button class="row" data-do="meal" data-id="${r.id}">${r.image ? `<img class="photo" alt="" width="56" height="56" src="api/meals/photo/${encodeURIComponent(r.image)}?thumb=1">` : ""}<span class="grow"><b>${esc(r.title)}</b>${under ? `<small>${under}</small>` : ""}</span></button>`; };
 function mealsView() {
   if (!meals) return `<p class="muted">${esc(mealsError || "Loading…")}</p>`;
-  const rows = meals.recipes.map((r) => `<button class="row" data-do="meal" data-id="${r.id}">${r.image ? `<img class="photo" alt="" width="56" height="56" src="api/meals/photo/${encodeURIComponent(r.image)}?thumb=1">` : ""}<b class="grow">${esc(r.title)}</b><small>${time(r)}</small></button>`).join("");
+  const now = tonight(), plan = meals.recipes.length ? '<button class="btn" data-do="meals">Change</button>' : "";
+  const rows = now ? `<div class="dinner">${mealRow(now, false)}${plan}</div>` : meals.cooked ? `<div class="dinner"><div class="row"><span class="grow"><b>${esc(meals.cooked)}</b><small>Cooked</small></span></div>${plan}</div>`
+    : byDay().map((r) => mealRow(r)).join("");
   const some = meals.some.slice(0, wall ? 8 : 4);
-  return `${mealsError ? `<p class="warn">${esc(mealsError)}</p>` : ""}<div data-fit>${rows || '<p class="muted">Nothing picked yet. Tap Want to cook on a recipe in Kitchen List.</p>'}</div><${S.kitchen_panel ? 'button data-do="kitchen"' : "div"} class="more" hidden></${S.kitchen_panel ? "button" : "div"}>
+  return `${mealsError ? `<p class="warn">${esc(mealsError)}</p>` : ""}<div data-fit>${rows || '<p class="muted">Nothing picked yet. Tap Want to cook on a recipe in Kitchen List.</p>'}</div><button class="more" data-do="meals" hidden></button>
     <${S.kitchen_panel ? 'button data-do="kitchen"' : "div"} class="row"><span class="grow"><b>${esc(meals.list_name)}</b><small>${meals.to_buy ? `${meals.to_buy} to buy: ${esc(some.join(", "))}${meals.to_buy > some.length ? "…" : ""}` : "Nothing to buy"}</small></span>${S.kitchen_panel ? "<b>Open ›</b>" : ""}</${S.kitchen_panel ? "button" : "div"}>`;
 }
 
@@ -1377,11 +1386,27 @@ function mealSheet(r) {
     return html + (openList ? `</${tag}>` : "");
   };
   open(`<div class="recipe">${r.image ? `<img class="hero" alt="" src="api/meals/photo/${encodeURIComponent(r.image)}">` : ""}<h1>${esc(r.title)}</h1>
-    <p class="muted">${[time(r), r.servings ? `Serves ${esc(r.servings)}` : ""].filter(Boolean).join(" · ")}</p>
+    <p class="muted">${[r.day ? `<strong>${mealDay(r.day)}</strong>` : "", time(r).trim(), r.servings ? `Serves ${esc(r.servings)}` : ""].filter(Boolean).join(" · ")}</p>
+    ${r.day === S.today ? "" : `<button class="btn go tonight" data-do="mealday" data-id="${r.id}" data-day="${S.today}">Make this tonight</button>`}
+    <div class="days" role="group" aria-label="Or pick a day">${[1, 2, 3, 4, 5, 6].map((n) => { const d = addDays(S.today, n), on = r.day === d, other = !on && meals.recipes.find((x) => x.day === d);
+      return `<button class="btn" data-do="mealday" data-id="${r.id}" data-day="${d}" aria-pressed="${on}"><b>${fmt(d, { weekday: "short" })}</b>${other ? `<small>${esc(other.title)}</small>` : ""}</button>`; }).join("")}</div>
+    ${r.day ? `<button class="btn tonight" data-do="mealday" data-id="${r.id}" data-day="">${r.day === S.today ? "Not tonight" : "No set day"}</button>` : ""}
     ${r.ingredients?.length ? `<h2>Ingredients</h2>${lines(r.ingredients, "ul")}` : ""}${r.instructions?.length ? `<h2>Steps</h2>${lines(r.instructions, "ol")}` : ""}
     ${r.notes ? `<h2>Notes</h2><p style="white-space:pre-wrap">${esc(r.notes)}</p>` : ""}
-    <div class="btns"><button class="btn" data-do="close">Close</button><button class="btn go" data-do="cooked" data-id="${r.id}">Cooked it</button></div></div>`);
+    <div class="btns"><button class="btn" data-do="close">Close</button><button class="btn ${r.day === S.today ? "go" : ""}" data-do="cooked" data-id="${r.id}">Cooked it</button></div></div>`);
   sheet.scrollTop = 0;
+}
+function mealsSheet() {
+  open(`<h1>Dinners</h1><p class="muted">Tap one to make it tonight or give it a day.</p>${byDay().map((r) => mealRow(r)).join("") || '<p>Nothing picked yet. Tap Want to cook on a recipe in Kitchen List.</p>'}
+    <div class="btns"><button class="btn" data-do="close">Close</button></div>`);
+  sheet.scrollTop = 0;
+}
+// Nothing on the thermostat changes until it's confirmed.
+function tempSheet() {
+  const now = wantedTemp ?? S.climate.target;
+  open(`<div class="asktemp"><h1>Change the temperature?</h1><div class="temp"><button class="btn square" data-do="temp" data-n="-1" aria-label="Cooler">−</button>
+    <div class="grow" aria-live="polite"><strong>${degrees(askedTemp)}</strong><div class="muted">It's set to ${degrees(now)}</div></div><button class="btn square" data-do="temp" data-n="1" aria-label="Warmer">+</button></div>
+    <div class="btns"><button class="btn" data-do="close">Cancel</button><button class="btn go" data-do="settemp" ${askedTemp === now ? "disabled" : ""}>Set to ${degrees(askedTemp)}</button></div></div>`, true);
 }
 function bonusSheet() {
   open(`<form><h1>Bonus stars</h1><label>Who<select name="kid">${S.kids.map((k) => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join("")}</select></label>
@@ -1483,9 +1508,16 @@ const ACT = {
   key: (d) => pinKey(d.k),
   chore: async (d) => {
     const c = S.kids.flatMap((k) => k.chores).find((x) => x.id === d.id);
-    const set = () => attempt(() => api("PUT", `api/chores/${d.id}`, { on: !c.done }));
-    if (c.done && !S.parent) return pinSheet(set);
-    if (await set()) refreshSoon();
+    const set = () => attempt(() => api("PUT", `api/chores/${d.id}`, { on: !c.done })), undo = ticked.get(d.id) > Date.now();
+    if (c.done && !S.parent && !undo) return pinSheet(set);
+    if (c.done) { ticked.delete(d.id); if (undo) toast("Unticked"); }
+    if (!await set()) return;
+    if (!c.done) { ticked.set(d.id, Date.now() + 10000); toast(`${c.name}: done`, false, `<button data-do="untick" data-id="${esc(d.id)}">Undo</button>`); }
+    refreshSoon();
+  },
+  untick: async (d, b) => {
+    b.disabled = true; ticked.delete(d.id);
+    if (await attempt(() => api("PUT", `api/chores/${d.id}`, { on: false }))) { toast("Unticked"); refreshSoon(); }
   },
   redeem: async (d) => {
     const r = S.rewards[+d.i], k = S.kids.find((x) => x.id === d.kid);
@@ -1532,18 +1564,27 @@ const ACT = {
     s.volume = Math.min(1, Math.max(0, Math.round((s.volume + +d.n) * 100) / 100));
     attempt(() => api("PUT", `api/speakers/${d.id}`, { action: "volume", volume: s.volume }));
   },
-  mode: (d) => attempt(() => api("PUT", "api/climate", { mode: d.mode })),
-  temp: (d) => {  // several quick taps become one change
+  mode: (d) => {
+    const c = S.climate, name = MODE[d.mode] || esc(d.mode);
+    if (d.mode === c.mode) return;
+    open(`<h1>${d.mode === "off" ? "Turn the thermostat off?" : `Switch to ${name}?`}</h1><p>${d.mode === "off" ? "Heating and cooling stop until someone turns it back on." : `It's on ${MODE[c.mode] || esc(c.mode)} now.`}</p>
+      <div class="btns"><button class="btn" data-do="close">Cancel</button><button class="btn ${d.mode === "off" ? "danger" : "go"}" data-do="setmode" data-mode="${esc(d.mode)}">${d.mode === "off" ? "Turn off" : `Switch to ${name}`}</button></div>`, true);
+  },
+  setmode: (d) => { sheet.close(); attempt(() => api("PUT", "api/climate", { mode: d.mode })); },
+  temp: (d) => {
     const c = S.climate;
-    wantedTemp = Math.min(c.max ?? 95, Math.max(c.min ?? 45, (wantedTemp ?? c.target) + +d.n * c.step));
-    draw();
-    clearTimeout(tempTimer);
-    tempTimer = setTimeout(async () => {
-      const t = wantedTemp;
-      await attempt(() => api("PUT", "api/climate", { temperature: t }));
-      await new Promise((r) => setTimeout(r, 1500));  // give the thermostat time to report back
-      if (wantedTemp === t) { wantedTemp = null; refresh(); }
-    }, 900);
+    if (c?.target == null) return sheet.open && sheet.close();
+    const from = sheet.open && $(".asktemp", sheet) ? askedTemp : wantedTemp ?? c.target;
+    askedTemp = Math.min(c.max ?? 95, Math.max(c.min ?? 45, from + +d.n * c.step));
+    tempSheet();
+    $(`[data-n="${d.n}"]`, sheet).focus();
+  },
+  settemp: async () => {
+    const t = wantedTemp = askedTemp;
+    sheet.close(); draw();
+    await attempt(() => api("PUT", "api/climate", { temperature: t }));
+    await new Promise((r) => setTimeout(r, 1500));  // give the thermostat time to report back
+    if (wantedTemp === t) { wantedTemp = null; refresh(false); }
   },
   addphotos: () => { if (sending) toast("Still adding the last ones", true); else $("#pick").click(); },
   slideshow: () => showIdle(true),
@@ -1583,6 +1624,14 @@ const ACT = {
     <div class="btns"><button class="btn" data-do="close">Keep</button><button class="btn danger" data-do="jobdelete" data-id="${j.id}">Delete</button></div>`, true); },
   jobdelete: async (d) => { if (await attempt(() => api("DELETE", `api/upkeep/${d.id}`))) { sheet.close(); toast("Deleted"); refresh(false); } },
   meal: (d) => mealSheet(meals.recipes.find((r) => r.id === +d.id)),
+  meals: () => mealsSheet(),
+  mealday: async (d) => {
+    const r = meals.recipes.find((x) => x.id === +d.id);
+    if (!await attempt(() => api("PUT", `api/meals/${d.id}/day`, { day: d.day || null }))) return;
+    sheet.close();
+    toast(!d.day ? `${r.title} has no set day` : d.day === S.today ? `${r.title} is tonight's dinner` : `${r.title} is planned for ${d.day === addDays(S.today, 1) ? "tomorrow" : mealDay(d.day)}`);
+    refresh();
+  },
   cooked: async (d, b) => { b.disabled = true; if (await attempt(() => api("POST", `api/meals/${d.id}/cooked`))) { sheet.close(); refresh(); } else b.disabled = false; },
 };
 document.addEventListener("click", (e) => {

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import math
 import os
 import re
 import time
@@ -22,13 +23,14 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, Field, model_validator
 
 from . import pdfcal, settings
+from .dinners import Dinners
 from .doorbell import Camera, Doorbell
 from .ha import HAError, HomeAssistant
 from .house import SWITCHED, House, Kind, Model, Point, kind_of
 from .photos import MAX_BYTES, MOST, NotAPhoto, Photos
 from .upkeep import MOST as MOST_JOBS, Upkeep, should_tell
 
-VERSION = "0.11.1"
+VERSION = "0.12.0"
 STATIC_DIR = Path(__file__).parent / "static"
 INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
 CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
@@ -138,6 +140,7 @@ photos = Photos()
 doorbell = Doorbell(opts["doorbell_camera"], opts["doorbell_ring"])
 cameras = {c["entity"]: Camera(c["entity"], c["name"]) for c in opts["cameras"]}
 upkeep = Upkeep()
+dinners = Dinners()
 house = House()
 adding = asyncio.Lock()  # one at a time: opening a big photo takes a lot of memory
 kitchen = httpx.AsyncClient(base_url=KITCHEN_URL, timeout=8)
@@ -230,7 +233,7 @@ def today() -> date:
 
 
 def parent_unlocked() -> bool:
-    return ha.state(PARENT_MODE) == "on"
+    return ha.state(PARENT_MODE) == "on" and not _undoing
 
 
 def device(item: dict) -> dict:
@@ -717,13 +720,55 @@ class On(BaseModel):
     on: bool
 
 
+UNDO_SECONDS = 10
+_ticked: dict[str, float] = {}  # chores ticked here moments ago, which may be unticked without the PIN
+_undoing = False
+
+
+async def undo_tick(entity_id: str) -> None:
+    """Home Assistant's own guard ticks a chore again unless parent mode is on, so it goes on for a moment.
+    Meanwhile _undoing keeps everything else that needs a grown-up locked."""
+    global _undoing
+    async with _pin_lock:
+        if parent_unlocked():
+            await ha.call("input_boolean.turn_off", entity_id)
+            return
+        _undoing = True
+        try:
+            await ha.call("input_boolean.turn_on", PARENT_MODE)
+            await ha.call("input_boolean.turn_off", entity_id)
+            await asyncio.sleep(1)  # the guard looks at parent mode just after the chore changes
+        finally:
+            try:
+                for tries_left in (2, 1, 0):  # it must not stay unlocked because of one lost message
+                    try:
+                        await ha.call("input_boolean.turn_off", PARENT_MODE)
+                        break
+                    except HAError:
+                        if not tries_left:
+                            raise
+                        await asyncio.sleep(1)
+                for _ in range(20):
+                    if ha.state(PARENT_MODE) != "on":
+                        break
+                    await asyncio.sleep(0.1)
+            finally:
+                _undoing = False
+
+
 @app.put("/api/chores/{entity_id}")
 async def set_chore(entity_id: str, body: On):
     if entity_id not in ha.states or not any(entity_id.startswith(f"input_boolean.chore_{k}_") for k in KIDS):
         raise fail("That chore no longer exists.", 404)
-    if not body.on and not parent_unlocked():
-        raise fail("A grown-up needs to unlock this first.", 403)
-    await ha.call("input_boolean.turn_on" if body.on else "input_boolean.turn_off", entity_id)
+    if body.on:
+        if ha.state(entity_id) != "on":  # ticking a finished chore again doesn't restart the clock
+            _ticked[entity_id] = time.monotonic()
+        await ha.call("input_boolean.turn_on", entity_id)
+    elif time.monotonic() - _ticked.pop(entity_id, -math.inf) <= UNDO_SECONDS + 2:  # 2 for a slow connection
+        await undo_tick(entity_id)
+    else:
+        grown_up()
+        await ha.call("input_boolean.turn_off", entity_id)
     return {"ok": True}
 
 
@@ -1320,16 +1365,42 @@ async def meals():
     home = home.json()
     fields = ("id", "title", "description", "image", "servings", "prep_time", "cook_time", "total_time",
               "ingredients", "instructions", "notes")
-    return {"recipes": [{f: r.get(f) for f in fields} for r in planned.json()["recipes"]],
+    now = today().isoformat()
+    return {"recipes": [{**{f: r.get(f) for f in fields}, "day": dinners.day_of(r["id"], now)} for r in planned.json()["recipes"]],
+            "cooked": dinners.cooked.get("title") if dinners.cooked.get("day") == now else None,
             "list_name": next((l["name"] for l in home["lists"] if l["id"] == home["list_id"]), "Groceries"),
             "to_buy": sum(not i["checked"] for i in home["items"]),
             "some": [i["name"] for i in home["items"] if not i["checked"]][:8]}
 
 
+async def planned_title(recipe_id: int) -> str:
+    for r in (await ask_kitchen("GET", "/api/planned")).json()["recipes"]:
+        if r["id"] == recipe_id:
+            return r["title"]
+    raise fail("That recipe isn't on the Want to cook list any more.", 404)
+
+
+class DinnerDay(BaseModel):
+    day: date | None
+
+
+@app.put("/api/meals/{recipe_id}/day")
+async def dinner_day(recipe_id: int, body: DinnerDay):
+    await planned_title(recipe_id)
+    now = today()
+    if body.day and not now <= body.day <= now + timedelta(days=6):
+        raise fail("Pick a day in the next week.")
+    dinners.put(recipe_id, body.day and body.day.isoformat(), now.isoformat())
+    await hub.changed(everything=True)
+    return {"ok": True}
+
+
 @app.post("/api/meals/{recipe_id}/cooked")
 async def cooked(recipe_id: int, request: Request):
     who = {h: request.headers[h] for h in ("X-Remote-User-Display-Name", "X-Remote-User-Name") if h in request.headers}
+    title = await planned_title(recipe_id)
     await ask_kitchen("PUT", f"/api/recipes/{recipe_id}/planned", json={"planned": False}, headers=who)
+    dinners.finish(recipe_id, title, today().isoformat())
     await hub.changed(everything=True)
     return {"ok": True}
 

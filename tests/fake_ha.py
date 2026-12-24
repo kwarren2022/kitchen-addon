@@ -100,6 +100,8 @@ async def service(name, eid, data):
         if ".chore_" in eid:
             kid = f"input_number.{eid.split('_')[2]}_stars"
             await put(kid, str(float(STATES[kid][0]) + POINTS[eid] * (1 if state == "on" else -1)))
+            if state == "off" and STATES["input_boolean.parent_mode"][0] == "off":  # the guard automation ticks it again
+                await service("input_boolean.turn_on", eid, {})
     elif name.endswith(".set_value"):
         await put(eid, str(data["value"]))
     elif name == "input_select.select_option":

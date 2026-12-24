@@ -4,7 +4,8 @@ import socket
 import subprocess
 import sys
 import time
-from datetime import timedelta
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
 
 import httpx
 import pytest
@@ -623,3 +624,59 @@ def test_airflow_estimate(check):
         pytest.skip("Node isn't installed")
     out = subprocess.run([node, str(run_panel.ROOT / "tests" / check)], capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
+
+
+def test_dinner_days(env):
+    today = date.fromisoformat(env.get("/api/state").json()["today"])
+    tacos, soup = (r["id"] for r in env.get("/api/meals").json()["recipes"])
+    put = lambda r, n: env.put(f"/api/meals/{r}/day", json={"day": n if n is None else (today + timedelta(n)).isoformat()})
+    days = lambda: [r["day"] and (date.fromisoformat(r["day"]) - today).days for r in env.get("/api/meals").json()["recipes"]]
+    assert days() == [None, None]
+    put(tacos, 0).raise_for_status()
+    put(soup, 3).raise_for_status()
+    assert days() == [0, 3]
+    put(soup, 0).raise_for_status()  # one dinner a day
+    assert days() == [None, 0]
+    put(tacos, 2).raise_for_status()
+    put(tacos, None).raise_for_status()
+    assert days() == [None, 0]
+    assert put(tacos, -1).status_code == 400 and put(tacos, 7).status_code == 400 and put(99999, 1).status_code == 404
+    env.post(f"/api/meals/{soup}/cooked").raise_for_status()
+    m = env.get("/api/meals").json()
+    assert m["cooked"] == "Tomato soup" and [r["title"] for r in m["recipes"]] == ["Chicken tacos"]
+    put(tacos, 0).raise_for_status()
+    assert env.get("/api/meals").json()["cooked"] is None
+
+
+def test_dinner_days_survive_a_restart_and_pass(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(run_panel.ROOT / "family_panel"))
+    from panel.dinners import Dinners
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    Dinners().put(5, "2027-01-02", "2027-01-01")
+    assert Dinners().day_of(5, "2027-01-02") == "2027-01-02" and Dinners().day_of(5, "2027-01-03") is None
+    Dinners().finish(5, "Stew", "2027-01-03")  # late, so it isn't that day's dinner
+    assert Dinners().cooked == {} and Dinners().days == {}
+    (tmp_path / "dinners.json").write_text("[]")
+    assert Dinners().days == {}
+
+
+def test_undo_a_wrong_tick(env):
+    url = "/api/chores/input_boolean.chore_sam_bed"
+    state = lambda: env.get("/api/state").json()
+    bed = lambda: next(c for c in state()["kids"][0]["chores"] if c["name"] == "Make your bed")["done"]
+    stars = state()["kids"][0]["stars"]
+    env.put(url, json={"on": True}).raise_for_status()
+    assert wait(bed)
+    seen = []
+    with ThreadPoolExecutor() as pool:
+        undo = pool.submit(env.put, url, json={"on": False})
+        while not undo.done():
+            seen.append(state()["parent"])
+        undo.result().raise_for_status()
+    assert seen and not any(seen)  # nothing else is unlocked meanwhile
+    assert not bed() and state()["kids"][0]["stars"] == stars and not state()["parent"]
+    assert env.post("/api/rewards/redeem", json={"kid": "sam", "reward": 0}).status_code == 403
+    # Ticking a finished chore again doesn't open a new window.
+    dishes = "/api/chores/input_boolean.chore_sam_dishwasher"
+    env.put(dishes, json={"on": True}).raise_for_status()
+    assert env.put(dishes, json={"on": False}).status_code == 403

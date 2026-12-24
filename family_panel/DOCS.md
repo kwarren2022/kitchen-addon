@@ -155,7 +155,11 @@ Assistant app with notifications allowed.
 
 Tap **Want to cook** on a recipe in Kitchen List and it shows here. **Cooked it** takes it off both.
 
+Open a recipe to choose **Make this tonight** or give it a day in the next week. Each day has one dinner, so choosing another
+puts the first one back in the list without a day. While there's a dinner for tonight, only that one shows; **Change** opens
+the rest. A dinner that wasn't cooked on its day goes back to having none. The days are kept in this app, so Kitchen List doesn't show them.
+
 ## Chores
 
-The panel uses the chore toggles, stars, PIN and scripts already in Home Assistant. Kids can tick chores. Unticking
-one, spending stars and giving bonus stars need the grown-up PIN.
+The panel uses the chore toggles, stars, PIN and scripts already in Home Assistant. Kids can tick chores, and
+undo a wrong tick for 10 seconds. After that, unticking one needs the grown-up PIN, as do spending stars and giving bonus stars.

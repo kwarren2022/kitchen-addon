@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.0
+- Dinner tonight: open a recipe and tap Make this tonight. The other recipes are hidden for the rest of the day, and Change brings them back up.
+- Give a recipe any day in the next week. Recipes with a day come first in the list, and each takes over as Dinner tonight when its day comes. Recipes without a day stay in the list.
+- A chore ticked by mistake can be unticked for 10 seconds without the PIN, with Undo or by tapping it again.
+- The thermostat asks before it changes temperature, switches mode or turns off.
+
 ## 0.11.1
 - Today on a wall screen: recipes take less room, so more of them show, and room names are no longer cut short.
 
