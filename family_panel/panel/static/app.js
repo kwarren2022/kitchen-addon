@@ -2,6 +2,7 @@
 // Family Panel. Plain JavaScript, no build step. Every address is relative, because Home Assistant
 // serves the app under a changing path.
 
+const VERSION_TAG = new URL(document.currentScript.src).search;  // parts loaded later carry the same version
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
@@ -22,7 +23,7 @@ const REPEATS = { "": "Doesn't repeat", DAILY: "Every day", WEEKLY: "Every week"
 
 let S = null;                       // /api/state
 let meals = null, mealsError = "", sky = null;
-let tab = [...Object.keys(TABS), "Photos", "Cameras"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "Today";
+let tab = [...Object.keys(TABS), "Photos", "Cameras", "Plan"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "Today";
 let month = "", day = "";           // "2026-12", "2026-12-22"
 let hidden = new Set(JSON.parse(localStorage.getItem("fp-hidden") || "[]"));
 const loaded = { soon: null, month: null };  // {key, events, problems}
@@ -426,6 +427,244 @@ async function renewTile(id) {
   }
 }
 
+// ---- 3D house -------------------------------------------------------------------
+const plan = { model: null, rev: 0, floor: "", tall: false, editing: false, placing: null, airflow: false, venting: false, view: null, busy: false, error: "" };
+async function drawPlan() {
+  if (!S.house.rev || plan.busy || plan.error) return;
+  if (!plan.view || plan.rev !== S.house.rev) {
+    plan.busy = true;
+    try {
+      const rev = S.house.rev, code = Promise.all([import(`./house.js${VERSION_TAG}`), import(`./air.js${VERSION_TAG}`), import(`./vents.js${VERSION_TAG}`)]), model = await api("GET", `api/house?v=${rev}`), [{ createHouse }, flow, vents] = await code, tools = { ...flow, ...vents };
+      plan.view ||= createHouse({ mark: tapMark, room: tapRoom, place: placeMark, move: (id, x, y) => saveMark(id, { x, y }), vent: turnVent, space: (i) => plan.venting ? ventRoomSheet(`${plan.floor}:${i}`) : spaceSheet(i) });
+      Object.assign(plan, { model, rev, tools }); air.floor = null; duct.key = "";
+      if (!model.floors.some((f) => f.id === plan.floor)) plan.floor = model.floors[0].id;
+    } catch (e) {
+      plan.error = /webgl/i.test(e.message) ? "This screen can't show 3D. The House page has the same lights." : `The 3D house didn't load. ${e.message}`;
+    }
+    plan.busy = false;
+    return draw();
+  }
+  const stage = $("#stage");
+  if (!stage) return;
+  if (plan.view.host.parentNode !== stage) stage.replaceChildren(plan.view.host);
+  plan.view.show({ model: plan.model, floor: plan.floor, air: plan.airflow ? air.view : plan.venting ? duct.view : null, marks: plan.venting ? duct.marks : S.house.marks, editing: plan.editing, tall: plan.tall });
+}
+
+// Airflow: a what-if on this screen only. Nothing here touches the house.
+const WINDS = { Calm: 0, Light: 4, Moderate: 9, Breezy: 15, Strong: 25 };
+const COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"], LONG = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"];
+const heading = (deg) => Math.round(deg / 45) % 8;
+const air = { floor: null, plan: null, open: new Set(), fans: new Set(), wind: null, key: "", view: null };
+function airNow() {
+  const floor = plan.model.floors.find((f) => f.openings.length) || plan.model.floors[0];
+  if (air.floor !== floor) {
+    air.floor = floor; air.plan = plan.tools.survey(floor); air.fans.clear(); air.key = "";
+    air.open = new Set(air.plan.links.filter((l) => l.kind === "open" || l.kind === "window").map((l) => l.id));
+  }
+  const live = S.weather?.wind, wind = air.wind || (live ? { mph: live.mph, from: live.from } : { mph: 9, from: 270 });
+  const t = S.weather?.temp, inside = S.climate?.current ?? (S.weather?.celsius ? 21 : 70), warmth = t == null ? 3 : (inside - t) / (S.weather.celsius ? 1 : 1.8);
+  const set = { open: air.open, fans: air.fans, wind: wind.mph, from: wind.from, front: S.house.front ?? 180, warmth: Math.round(warmth) };
+  const key = JSON.stringify({ ...set, open: [...air.open], fans: [...air.fans] });
+  if (key !== air.key) {
+    const out = plan.tools.solve(air.plan, set);
+    air.key = key; air.result = out;
+    air.view = { ...out, rooms: out.rooms.map((r) => ({ ...r, grade: plan.tools.grade(r.minutes) })), flow: plan.tools.field(air.plan, out) };
+  }
+  return { wind, live: !air.wind && Boolean(live), rooms: air.view.rooms, intake: air.result.intake };
+}
+const GRADES = { good: "Fresh", some: "Slow", poor: "Stale" };
+const newAir = (m) => m > 1440 ? "Almost no new air" : m > 90 ? `New air in about ${Math.round(m / 60)} hours` : `New air in about ${plural(Math.max(1, Math.round(m)), "minute")}`;
+function airPage(back) {
+  const { wind, live, rooms, intake } = airNow(), count = (g) => rooms.filter((r) => r.grade === g && !/garage/i.test(r.name)).length, poor = count("poor"), slow = count("some");
+  plan.floor = air.floor.id;
+  const list = [...rooms].sort((a, b) => b.minutes - a.minutes).map((r) => `<button class="row" data-do="airroom" data-i="${r.room}"><span class="grow"><b>${esc(r.name)}</b><small>${newAir(r.minutes)}${r.fan ? " · fan on" : ""}</small>
+    <span class="airbar ${r.grade}"><i style="width:${Math.round(100 * Math.max(0.04, Math.min(1, 1 - Math.log10(Math.max(1, r.minutes)) / 3.2)))}%"></i></span></span><b>${GRADES[r.grade]}</b></button>`).join("");
+  return `<header><h1>Airflow</h1><button class="btn" data-do="airflow">‹ 3D house</button></header>
+    <div class="btns tools slim"><button class="btn" data-do="airall" data-on="1">Open windows</button><button class="btn" data-do="airall">Close windows</button><button class="btn" data-do="airwind">${wind.mph ? `Wind ${COMPASS[heading(wind.from)]} ${wind.mph} mph` : "No wind"}${live ? " (now)" : ""}</button><button class="btn" data-do="planhome">Reset view</button></div>
+    <p class="muted" role="status">${S.house.front == null ? "First, tap Wind and set which way your front door faces. " : ""}${poor ? `${plural(poor, "room")} with stale air.` : slow ? `Air is slow to change in ${plural(slow, "room")}.` : "Every living space gets fresh air."} About ${Math.round(intake / 10) * 10} cubic feet of outside air comes in each minute.</p>
+    <div class="airview"><div id="stage"></div><section><h2>Room by room</h2>${list}<p class="muted">Tap a window or door in the picture to open or close it here. It's an estimate to compare choices, not a measurement, and it leaves out your heating and cooling, which has its own page.</p></section></div>`;
+}
+function turnVent(id) { air.open.has(id) ? air.open.delete(id) : air.open.add(id); draw(); }
+function spaceSheet(i) {
+  const r = airNow().rooms.find((q) => q.room === i);
+  if (!r) return;
+  const ways = air.result.ways.filter((w) => w.id != null && w.rooms.includes(i));
+  open(`<h1>${esc(r.name)}</h1><p>${newAir(r.minutes)}. ${GRADES[r.grade]}.</p>${ways.map((w) => `<button class="row ${w.open ? "on" : ""}" role="switch" aria-checked="${w.open}" data-do="airvent" data-id="${w.id}" data-i="${i}"><b class="grow">${esc(w.name)}</b><span class="sw"></span></button>`).join("")}
+    <button class="row ${r.fan ? "on" : ""}" role="switch" aria-checked="${r.fan}" data-do="airfan" data-i="${i}"><span class="grow"><b>Try an exhaust fan</b><small>80 cubic feet a minute, blowing outside</small></span><span class="sw"></span></button>
+    <div class="btns"><button class="btn" data-do="close">Close</button></div>`, true);
+}
+function windSheet() {
+  const { wind, live } = airNow(), front = S.house.front, dirs = (act, at) => `<div class="compass">${COMPASS.map((c, i) => `<button class="btn" data-do="${act}" data-n="${i * 45}" aria-label="${LONG[i]}" aria-pressed="${at === i}">${c}</button>`).join("")}</div>`;
+  open(`<h1>Wind</h1>${S.weather?.wind ? `<button class="btn" data-do="windnow" aria-pressed="${live}">Use the wind right now</button>` : ""}
+    <h3>Blowing from</h3>${dirs("windfrom", heading(wind.from))}
+    <h3>Strength</h3><div class="btns">${Object.entries(WINDS).map(([n, mph]) => `<button class="btn" data-do="windmph" data-n="${mph}" aria-pressed="${wind.mph === mph}">${n}</button>`).join("")}</div>
+    <h3>Your front door faces</h3>${dirs("front", front == null ? -1 : heading(front))}<p class="muted">Set once for the whole house. Needs the grown-up PIN.</p>
+    <div class="btns"><button class="btn go" data-do="close">Done</button></div>`);
+}
+const setWind = (change) => { air.wind = { ...airNow().wind, ...change }; draw(); windSheet(); };
+
+// Heating and cooling: where air is blown in and drawn back, how the rooms share it, and which dampers to try.
+const duct = { key: "", view: null, marks: [], out: null, cooling: null };
+const PLACES = { floor: "In the floor", low: "Low on the wall", high: "High on the wall", ceiling: "In the ceiling" };
+const TURNS = { 100: "Open", 75: "¾ open", 50: "½ open", 25: "¼ open", 0: "Closed" };
+const cfm = (n) => `${Math.round(n / 5) * 5} CFM`;
+function ventNow() {
+  const v = S.house.vents, c = S.climate, cooling = duct.cooling ?? (c?.action === "cooling" || c?.mode === "cool"), celsius = S.weather?.celsius;
+  const f = (n, isC) => n == null || n === "" || !Number.isFinite(+n) ? null : isC ? +n * 1.8 + 32 : +n;
+  const temps = new Map(), put = (floor, i, t) => { if (i >= 0 && t != null) temps.set(`${floor.id}:${i}`, t); };
+  for (const floor of plan.model.floors) {
+    for (const t of S.temperatures) put(floor, floor.rooms.findIndex((r) => r.name.toLowerCase() === t.name.toLowerCase()), f(t.state, t.unit === "°C"));  // same name as a room
+    for (const m of S.house.marks) if (m.kind === "temperature" && m.floor === floor.id) put(floor, plan.tools.roomAt(floor, m.x, m.y)?.room ?? -1, f(m.state, m.unit === "°C"));
+  }
+  const set = { front: S.house.front ?? 180, cooling, target: f(c?.current, celsius) }, key = JSON.stringify([v, set, [...temps], plan.floor]);
+  if (key === duct.key) return duct.out;
+  const out = plan.tools.balance(plan.model, v, set, temps), floor = plan.model.floors.find((x) => x.id === plan.floor), map = plan.tools.survey(floor);
+  const here = out.vents.filter((x) => x.floor === floor.id && x.room), blown = here.filter((x) => x.type === "supply"), back = here.filter((x) => x.type === "return");
+  const all = (list) => list.reduce((s, x) => s + x.cfm, 0), even = all(back) ? all(blown) / all(back) : 0;  // what comes in on this floor goes back on this floor
+  const spots = [...blown.map((x) => ({ room: x.room.room, spot: x.spot, cfm: x.cfm })), ...back.map((x) => ({ room: x.room.room, spot: x.spot, cfm: -x.cfm * even }))];
+  const net = new Map();
+  for (const s of spots) net.set(s.room, (net.get(s.room) || 0) + s.cfm);
+  const flow = plan.tools.solve(map, { open: new Set(map.links.filter((l) => !l.outside && l.kind !== "door").map((l) => l.id)), fans: new Set(), blown: net, wind: 0, from: 0, front: 0, warmth: 0 });
+  flow.spots = spots;
+  Object.assign(duct, {
+    key, out, view: { ...flow, spouts: blown.map((x) => x.spot), rooms: out.rooms.filter((r) => r.floor === floor.id), flow: plan.tools.field(map, flow) },
+    marks: out.vents.map((x) => ({ id: x.id, kind: x.type, floor: x.floor, x: x.x, y: x.y, name: x.type === "return" ? "Return" : cfm(x.cfm), label: x.type === "return" ? "Return" : "Supply" })),
+  });
+  return out;
+}
+const SHARES = { low: "Too little", right: "About right", high: "Extra", none: "No supply" };
+function ventPage() {
+  const out = ventNow(), floors = plan.model.floors, turn = out.dampers.filter((d) => d.try !== d.open), cooling = duct.cooling ?? (S.climate?.action === "cooling" || S.climate?.mode === "cool");
+  const levels = floors.length > 1 ? floors.map((f) => `<button class="btn" data-do="planfloor" data-id="${esc(f.id)}" aria-pressed="${f.id === plan.floor}">${esc(f.name)}</button>`).join("") : "";
+  const bar = plan.editing ? `${levels}<button class="btn go" data-do="ventadd" data-type="supply" aria-pressed="${plan.placing === "supply"}">Add supply</button><button class="btn go" data-do="ventadd" data-type="return" aria-pressed="${plan.placing === "return"}">Add return</button><button class="btn" data-do="planedit">Done</button>`
+    : `${levels}<button class="btn" data-do="ventseason">${cooling ? "Cooling" : "Heating"}</button><button class="btn" data-do="ventsystem">${S.house.vents.tons} ton system</button><button class="btn" data-do="planhome">Reset view</button><button class="btn" data-do="planedit">Mark vents</button>`;
+  const hint = plan.editing ? plan.placing ? `Now tap where the ${plan.placing} is.` : "Add a supply (blows air out) or a return (draws it back), then tap where it is. Drag one to move it, or tap it to change it."
+    : out.supplies ? `Sharing about ${cfm(out.total)} between ${plural(out.supplies, "supply", "supplies")}. ${out.measured === out.supplies ? "Based on your readings." : out.measured ? `${out.measured} of ${out.supplies} measured.` : "Estimated from grille and pipe sizes."}` : "Tap Mark vents to put your supplies and returns on the plan.";
+  const list = out.rooms.filter((r) => r.supplies).sort((a, b) => a.flow / a.need - b.flow / b.need).map((r) => `<button class="row" data-do="ventroom" data-key="${esc(r.key)}"><span class="grow"><b>${esc(r.name)}</b><small>Gets ${cfm(r.flow)}, needs about ${cfm(r.need)}${r.temp == null ? "" : ` · ${Math.round(r.temp)}°`}</small>
+    <span class="airbar ${{ low: "poor", high: "some" }[r.grade] || ""}"><i style="width:${Math.round(Math.min(100, r.flow / r.need * 50))}%"></i></span></span><b>${SHARES[r.grade]}</b></button>`).join("");
+  const none = out.rooms.filter((r) => !r.supplies).map((r) => r.name), { have, want, count } = out.returns;
+  const dampers = out.dampers.length ? `<h2 class="gap">Dampers</h2>${out.dampers.map((d) => `<button class="row" data-do="damper" data-id="${d.id}"><span class="grow"><b>${esc(d.name)}</b><small>${esc([...d.rooms].map((r) => r.name).join(", "))} · now ${TURNS[d.open].toLowerCase()}</small></span><b>${d.try === d.open ? "Leave it" : `Try ${TURNS[d.try].toLowerCase()}`}</b></button>`).join("")}
+    <p class="muted">${out.tight ? "Too many dampers are shut, which strains the blower. Open some first. " : ""}${turn.length ? "Turn them by hand a quarter at a time, wait a day, then note where they are here." : "Nothing here suggests a change."}</p>` : "";
+  const returns = out.supplies ? `<h2 class="gap">Returns</h2><p>${count ? `${plural(count, "return")}, ${Math.round(have)} square inches in all. This system would like about ${Math.round(want / 10) * 10}. ${have < want * 0.8 ? "<b>That looks small.</b> Every room gets less air when the blower can't draw enough back." : "That looks like enough."}` : "Mark your returns to check that they're large enough."}</p>` : "";
+  return `<header><h1>Heating vents</h1><button class="btn" data-do="venting">‹ 3D house</button></header><div class="btns tools slim">${bar}</div><p class="muted" role="status">${hint}</p>
+    <div class="airview"><div id="stage"></div><section>${list ? `<h2>Room by room</h2>${list}${none.length ? `<p class="muted">No supply marked: ${esc(none.join(", "))}.</p>` : ""}` : ""}${dampers}${returns}
+    <p class="muted">An estimate. It can't see how long or crooked the pipes are, so a reading at each supply helps the most.</p></section></div>`;
+}
+function ventRoomSheet(key) {
+  const r = ventNow().rooms.find((q) => q.key === key);
+  if (!r) return;
+  const mine = duct.out.vents.filter((v) => v.room === r);
+  open(`<h1>${esc(r.name)}</h1><p>${r.supplies ? `Gets about ${cfm(r.flow)} and needs about ${cfm(r.need)}. ${r.grade === "right" ? "That's about right." : r.grade === "low" ? "That's too little." : "That's more than it needs."}${Math.abs(r.later - r.flow) > 8 ? ` With the dampers as suggested: ${cfm(r.later)}.` : ""}` : "No supply is marked here."}</p>
+    ${r.supplies && !r.returns ? '<p class="muted">There is no return in here, so air has to leave through the doorway. A shut door cuts the flow.</p>' : ""}
+    ${mine.map((v) => `<button class="row" data-do="vent" data-id="${v.id}"><span class="grow"><b>${v.type === "supply" ? "Supply" : "Return"}, ${PLACES[v.place].toLowerCase()}</b><small>${v.width} × ${v.height} in · ${cfm(v.cfm)}${v.gate ? ` · ${esc(v.gate.name)}` : ""}</small></span><b>›</b></button>`).join("")}
+    <div class="btns"><button class="btn" data-do="close">Close</button></div>`, true);
+}
+let venting = null;  // the vent on the sheet
+function ventSheet(v) {
+  venting = v;
+  const supply = v.type === "supply", pick = (id, list, at) => `<select id="${id}">${list.map(([k, l]) => `<option value="${esc(k)}" ${String(k) === String(at ?? "") ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+  open(`<h1>${supply ? "Supply vent" : "Return vent"}</h1><label>Where${pick("vent-place", Object.entries(PLACES), v.place)}</label>
+    <div class="pair"><label>Width (in)<input id="vent-width" type="number" inputmode="decimal" min="2" max="60" step="any" value="${v.width}"></label><label>Height (in)<input id="vent-height" type="number" inputmode="decimal" min="2" max="60" step="any" value="${v.height}"></label></div>
+    ${supply ? `<label>Pipe behind it${pick("vent-pipe", [4, 5, 6, 7, 8, 10, 12].map((n) => [n, `${n} in round`]), v.pipe)}</label>
+    <label>Damper in the pipe${pick("vent-damper", [["", "None, or not sure"], ...S.house.vents.dampers.map((d) => [d.id, d.name]), ["new", "Add a damper…"]], v.damper)}</label>
+    <label id="vent-new" hidden>Name the damper<input id="vent-name" maxlength="40" placeholder="Damper 1"></label>
+    <label>Air speed at the grille (feet a minute)<input id="vent-fpm" type="number" inputmode="numeric" min="1" max="3000" step="any" value="${v.fpm ?? ""}" placeholder="If you've measured it"></label>` : ""}
+    <p class="error" hidden></p><div class="btns">${v.id ? '<button class="btn danger" data-do="ventremove">Remove</button>' : '<button class="btn" data-do="close">Cancel</button>'}<button class="btn go" data-do="ventsave">Save</button></div>
+    ${v.id ? '<div class="btns"><button class="btn" data-do="close">Cancel</button></div>' : ""}`, true);
+  $("#vent-damper", sheet)?.addEventListener("change", (e) => { $("#vent-new", sheet).hidden = e.target.value !== "new"; if (e.target.value === "new") $("#vent-name", sheet).focus(); });
+}
+const ventBody = ({ type, place, width, height, pipe, fpm, damper, floor, x, y }) => ({ type, place, width, height, pipe, fpm, damper, floor, x, y });
+function sendVent(id, body) {
+  asGrownUp(async () => {
+    const out = await attempt(() => api(id ? "PUT" : "POST", id ? `api/house/vents/${id}` : "api/house/vents", body));
+    if (out) { if (sheet.open) sheet.close(); toast(id ? "Vent saved" : "Vent added. Tap to add another, or Done."); }
+    refresh(false);
+  });
+}
+function saveVent() {
+  const val = (id) => $(`#vent-${id}`, sheet)?.value, size = [val("width"), val("height")].map(Number), fpm = val("fpm"), damper = val("damper"), err = $(".error", sheet);
+  const say = (m) => { err.textContent = m; err.hidden = false; };
+  if (!size.every((n) => n >= 2 && n <= 60)) return say("Enter the grille's width and height in inches, from 2 to 60.");
+  if (fpm && !(fpm > 0 && fpm <= 3000)) return say("The air speed should be between 1 and 3000 feet a minute.");
+  const name = damper === "new" ? val("name").trim() || `Damper ${S.house.vents.dampers.length + 1}` : null;
+  sendVent(venting.id, { ...ventBody(venting), place: val("place"), width: size[0], height: size[1], pipe: Number(val("pipe") || venting.pipe), fpm: fpm ? Number(fpm) : null, damper: damper && damper !== "new" ? damper : null, new_damper: name });
+}
+function damperSheet(id) {
+  const d = ventNow().dampers.find((q) => q.id === id);
+  if (d) open(`<h1>${esc(d.name)}</h1><p>${d.try === d.open ? "Leave it where it is." : `Try <b>${TURNS[d.try].toLowerCase()}</b>.`} Turn it by hand, then note here where it is.</p>
+    ${[100, 75, 50, 25, 0].map((n) => `<button class="row ${n === d.open ? "on" : ""}" data-do="damperset" data-id="${d.id}" data-n="${n}" aria-pressed="${n === d.open}"><b class="grow">${TURNS[n]}</b>${n === d.open ? "<small>Now</small>" : n === d.try ? "<small>Suggested</small>" : ""}</button>`).join("")}
+    <div class="btns"><button class="btn" data-do="close">Close</button></div>`, true);
+}
+const findMark = (id) => S.house.marks.find((m) => m.id === id);
+// Unlocking lasts a couple of minutes, so ask for the PIN again when it has run out, then carry on.
+const asGrownUp = (go) => S.parent ? go() : pinSheet(go);
+function switchMarks(list, on) {
+  for (const { entity } of list) {
+    const all = () => [...S.lights, ...S.night_lights].filter((l) => l.id === entity).concat(S.house.marks.filter((m) => m.entity === entity));
+    const before = all()[0]?.state;
+    for (const l of all()) l.state = on ? "on" : "off";
+    attempt(() => api("PUT", `api/lights/${entity}`, { on })).then((ok) => { if (!ok) { for (const l of all()) l.state = before; draw(); } });
+  }
+  draw();
+}
+function tapMark(id) {
+  if (plan.venting) { const v = S.house.vents.vents.find((q) => q.id === id); if (v) ventSheet(v); return; }
+  const m = findMark(id);
+  if (!m) return;
+  if (plan.editing) return markSheet(m);
+  if (m.state == null) return toast(`${m.name} is offline`);
+  if (m.kind === "camera") { const c = S.cameras.find((x) => x.id === m.entity); if (c) openDoor(0, c); return; }
+  if (m.kind === "speaker") {
+    if (["playing", "paused", "buffering"].includes(m.state)) attempt(() => api("PUT", `api/speakers/${m.entity}`, { action: "play_pause" }));
+    else toast(`Nothing is playing on ${m.name}`);
+    return;
+  }
+  if (m.kind !== "temperature") switchMarks([m], m.state !== "on");
+}
+function tapRoom(lights, name) {
+  if (lights.length) switchMarks(lights, !lights.some((l) => l.state === "on"));
+  else if (name) toast(`No lights marked in ${name}`);
+}
+function placeMark(x, y) {
+  if (plan.venting) {
+    if (!plan.placing) return toast("Choose Add supply or Add return first");
+    const supply = plan.placing === "supply", last = S.house.vents.vents.findLast((v) => v.type === plan.placing) || { place: supply ? "floor" : "low", width: supply ? 10 : 20, height: supply ? 4 : 14, pipe: 6 };
+    return ventSheet({ type: plan.placing, place: last.place, width: last.width, height: last.height, pipe: last.pipe, fpm: null, damper: null, floor: plan.floor, x, y });
+  }
+  const d = plan.placing;
+  if (!d) return pickDevice();
+  asGrownUp(async () => {
+    const mark = await attempt(() => api("POST", "api/house/marks", { ...d, floor: plan.floor, x, y }));
+    if (sheet.open) sheet.close();
+    if (!mark) return;
+    plan.placing = null; toast(`${d.name} is on the plan`); refresh(false);
+  });
+}
+function saveMark(id, change) {
+  if (plan.venting) return sendVent(id, { ...ventBody(S.house.vents.vents.find((v) => v.id === id)), ...change });
+  const { name, kind, floor, x, y } = findMark(id);
+  asGrownUp(async () => { if (await attempt(() => api("PUT", `api/house/marks/${id}`, { name, kind, floor, x, y, ...change })) && sheet.open) sheet.close(); refresh(false); });
+}
+const KINDS = { light: "Light", plug: "Switch or plug", fan: "Fan", speaker: "Speaker", temperature: "Temperature", camera: "Camera" };
+function pickDevice() {
+  asGrownUp(async () => {
+    const out = await attempt(() => api("GET", "api/house/devices"));
+    if (!out) return;
+    const used = new Set(S.house.marks.map((m) => m.entity)), left = out.devices.filter((d) => !used.has(d.entity));
+    plan.devices = left;
+    open(`<h1>Which device?</h1>${left.length ? Object.entries(KINDS).map(([kind, label]) => {
+      const some = left.map((d, i) => [d, i]).filter(([d]) => d.kind === kind);
+      return some.length ? `<h3>${label}</h3>${some.map(([d, i]) => `<button class="row" data-do="plandevice" data-i="${i}"><span class="grow"><b>${esc(d.name)}</b><small>${esc(d.entity)}</small></span></button>`).join("")}` : "";
+    }).join("") : "<p>Everything Home Assistant has is already on the plan.</p>"}<div class="btns"><button class="btn" data-do="close">Cancel</button></div>`);
+  });
+}
+function markSheet(m) {
+  const choice = ["light", "plug"].includes(m.kind) ? `<label>Show as<select id="mark-kind">${["light", "plug"].map((k) => `<option value="${k}" ${k === m.kind ? "selected" : ""}>${KINDS[k]}</option>`).join("")}</select></label>` : "";
+  open(`<h1>${esc(m.name)}</h1><p class="muted">${esc(m.entity)}</p><label>Name<input id="mark-name" maxlength="60" value="${esc(m.name)}"></label>${choice}
+    <div class="btns"><button class="btn danger" data-do="markremove" data-id="${m.id}">Remove</button><button class="btn go" data-do="marksave" data-id="${m.id}">Save</button></div>
+    <div class="btns"><button class="btn" data-do="close">Cancel</button></div>`, true);
+}
+
 // ---- upkeep: jobs around the house ---------------------------------------------
 const UPKEEP = "Upkeep", UPKEEP_COLOR = "#8a5a14";
 const UNITS = { day: "day", week: "week", month: "month", year: "year" };
@@ -652,7 +891,7 @@ const VIEWS = {
         ${active ? `${s.volume != null ? `<button class="btn" data-do="volume" data-id="${esc(s.id)}" data-n="-0.1" aria-label="${esc(s.name)} quieter">−</button><button class="btn" data-do="volume" data-id="${esc(s.id)}" data-n="0.1" aria-label="${esc(s.name)} louder">+</button>` : ""}
         <button class="btn" data-do="play" data-id="${esc(s.id)}">${s.state === "paused" ? "Play" : "Pause"}</button>` : ""}</div>`;
     }).join("")}` : "";
-    return `<header><h1>House</h1>${S.internet ? `<span class="aside">Internet is ${S.internet === "on" ? "up" : "down"}</span>` : ""}</header>
+    return `<header><h1>House</h1><button class="btn" data-do="tab" data-tab="Plan">3D house</button>${S.internet ? `<span class="aside">Internet is ${S.internet === "on" ? "up" : "down"}</span>` : ""}</header>
       <div class="cols two three">${thermostat || temps ? `<section>${thermostat}${temps}</section>` : ""}${lights}<section>${speakers}${slides}</section></div>`;
   },
 
@@ -661,6 +900,21 @@ const VIEWS = {
       ${S.cameras.length ? `<div class="cams">${S.cameras.map((c) => `<button class="doorcard ${c.wide ? "wide" : ""}" data-do="cam" data-id="${esc(c.id)}" ${c.online ? "" : "disabled"}><span class="shot"></span>
         <span class="row"><span class="grow"><b>${esc(c.name)}</b><small>${c.online ? "Getting a picture…" : "Offline"}</small></span></span></button>`).join("")}</div>`
       : "<p>No cameras yet. List them on this app's Configuration tab.</p>"}`;
+  },
+
+  Plan() {
+    const n = S.house.marks.length, floors = plan.model?.floors || [], here = floors.find((f) => f.id === plan.floor) || floors[0];
+    const back = '<button class="btn" data-do="tab" data-tab="House">‹ House</button>';
+    if (!S.house.rev) return `<header><h1>3D house</h1>${back}</header><p>Add your house plan to see the rooms in 3D and switch things on from there.</p><div class="btns tools"><button class="btn go" data-do="planfile">Add house plan</button></div>`;
+    if (plan.error) return `<header><h1>3D house</h1>${back}</header><p class="warn">${esc(plan.error)}</p>`;
+    if (plan.airflow && plan.model) return airPage(back);
+    if (plan.venting && plan.model) return ventPage();
+    const levels = floors.length > 1 ? floors.map((f) => `<button class="btn" data-do="planfloor" data-id="${esc(f.id)}" aria-pressed="${f === here}">${esc(f.name)}</button>`).join("") : "";
+    const bar = !plan.editing ? `${levels}<button class="btn" data-do="planwalls" aria-pressed="${plan.tall}">Full walls</button><button class="btn" data-do="planhome">Reset view</button><button class="btn" data-do="airflow">Airflow</button><button class="btn" data-do="venting">Heating vents</button><button class="btn" data-do="planedit">Mark devices</button>`
+      : `${levels}<button class="btn go" data-do="planpick">${plan.placing ? "Pick another device" : "Pick a device"}</button><button class="btn" data-do="planfile">Replace plan</button><button class="btn" data-do="planedit">Done</button>`;
+    const hint = plan.editing ? plan.placing ? `Now tap where <b>${esc(plan.placing.name)}</b> is.` : "Pick a device, then tap where it is. Drag one to move it, or tap it to change or remove it."
+      : n ? "Tap a device, or a room to switch its lights. Drag to turn, pinch to zoom." : "Nothing is marked yet. Tap Mark devices to put your lights where they are.";
+    return `<header><h1>3D house</h1>${back}</header><div class="btns tools slim">${bar}</div><p class="muted" role="status">${hint}</p><div id="stage"></div>`;
   },
 
   Photos() {
@@ -750,7 +1004,8 @@ function draw() {
   }
   watchTiles();
   drawKeys();
-  const at = tab === "Photos" || tab === "Cameras" ? "House" : tab;
+  if (tab === "Plan") drawPlan();
+  const at = tab === "Photos" || tab === "Cameras" || tab === "Plan" ? "House" : tab;
   if ($("#nav").dataset.tab !== at) {
     $("#nav").dataset.tab = at;
     $("#nav").innerHTML = Object.entries(TABS).map(([t, d]) => `<button data-do="tab" data-tab="${t}" ${t === at ? 'aria-current="page"' : ""}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>${t}</button>`).join("");
@@ -906,11 +1161,44 @@ function goTo(path) {  // move Home Assistant itself to another sidebar page
 // ---- taps -------------------------------------------------------------------
 const findJob = (id) => S.upkeep.jobs.find((j) => j.id === id);
 const ACT = {
-  tab: (d) => { tab = d.tab; choosing = false; picked.clear(); history.replaceState(null, "", "#" + tab); scrollTo(0, 0); draw(); if (tab === "Calendar") refresh(); },
+  tab: (d) => { tab = d.tab; plan.editing = plan.airflow = plan.venting = false; plan.placing = null; choosing = false; picked.clear(); history.replaceState(null, "", "#" + tab); scrollTo(0, 0); draw(); if (tab === "Calendar") refresh(); },
   close: () => sheet.close(),
   watch: () => openDoor(),
   cam: (d) => openDoor(0, S.cameras.find((c) => c.id === d.id)),
   closedoor: closeDoor,
+  airflow: () => { plan.airflow = !plan.airflow; if (plan.model) draw(); },
+  venting: () => { plan.venting = !plan.venting; plan.editing = false; plan.placing = null; if (plan.model) draw(); },
+  ventadd: (d) => { plan.placing = d.type; draw(); },
+  ventroom: (d) => ventRoomSheet(d.key),
+  vent: (d) => ventSheet(S.house.vents.vents.find((v) => v.id === d.id)),
+  ventsave: saveVent,
+  ventremove: () => { const { id } = venting; asGrownUp(async () => { if (await attempt(() => api("DELETE", `api/house/vents/${id}`))) { sheet.close(); toast("Vent removed"); } refresh(false); }); },
+  ventseason: () => { duct.cooling = !(duct.cooling ?? (S.climate?.action === "cooling" || S.climate?.mode === "cool")); draw(); },
+  ventsystem: () => open(`<h1>System size</h1><p>The air conditioner's size, in tons. Its label often has a number such as 036: divide by 12 for the tons. Each ton moves about 400 cubic feet of air a minute (CFM).</p>${[1.5, 2, 2.5, 3, 3.5, 4, 5].map((n) => `<button class="row ${n === S.house.vents.tons ? "on" : ""}" data-do="venttons" data-n="${n}" aria-pressed="${n === S.house.vents.tons}"><b class="grow">${n} tons</b><small>${n * 400} CFM</small></button>`).join("")}<div class="btns"><button class="btn" data-do="close">Close</button></div>`, true),
+  venttons: (d) => asGrownUp(async () => { if (await attempt(() => api("PUT", "api/house/system", { tons: +d.n })) && sheet.open) sheet.close(); refresh(false); }),
+  damper: (d) => damperSheet(d.id),
+  damperset: (d) => asGrownUp(async () => { const at = S.house.vents.dampers.find((q) => q.id === d.id); if (await attempt(() => api("PUT", `api/house/dampers/${d.id}`, { name: at.name, open: +d.n })) && sheet.open) sheet.close(); refresh(false); }),
+  airall: (d) => { for (const l of air.plan.links) if (l.kind === "window") d.on ? air.open.add(l.id) : air.open.delete(l.id); draw(); },
+  airroom: (d) => spaceSheet(+d.i),
+  airvent: (d) => { turnVent(+d.id); spaceSheet(+d.i); },
+  airfan: (d) => { air.fans.has(+d.i) ? air.fans.delete(+d.i) : air.fans.add(+d.i); draw(); spaceSheet(+d.i); },
+  airwind: windSheet,
+  windnow: () => { air.wind = null; draw(); windSheet(); },
+  windfrom: (d) => setWind({ from: +d.n }),
+  windmph: (d) => setWind({ mph: +d.n }),
+  front: (d) => asGrownUp(async () => { if (await attempt(() => api("PUT", "api/house/front", { faces: +d.n }))) { await refresh(false); windSheet(); } }),
+  planfile: () => asGrownUp(() => { if (sheet.open) sheet.close(); $("#planfile").click(); }),
+  planfloor: (d) => { plan.floor = d.id; draw(); },
+  planwalls: () => { plan.tall = !plan.tall; draw(); },
+  planhome: () => plan.view?.home(),
+  planedit: () => {
+    if (plan.editing) { plan.editing = false; plan.placing = null; return draw(); }
+    asGrownUp(() => { if (sheet.open) sheet.close(); plan.editing = true; draw(); });
+  },
+  planpick: pickDevice,
+  plandevice: (d) => { plan.placing = plan.devices[+d.i]; sheet.close(); draw(); },
+  marksave: (d) => { const name = $("#mark-name", sheet).value.trim(); if (name) saveMark(d.id, { name, ...($("#mark-kind", sheet) ? { kind: $("#mark-kind", sheet).value } : {}) }); },
+  markremove: (d) => asGrownUp(async () => { if (await attempt(() => api("DELETE", `api/house/marks/${d.id}`))) { sheet.close(); toast("Taken off the plan"); refresh(false); } }),
   kitchen: () => goTo(S.kitchen_panel),
   event: (d) => eventSheet(shownEvents[+d.i]),
   edit: () => eventForm(editing),
@@ -1021,6 +1309,17 @@ document.addEventListener("keydown", (e) => {
   if (/^\d$/.test(e.key)) pinKey(e.key);
   else if (e.key === "Backspace") pinKey("back");
   else if (e.key === "Enter" && !e.target.closest?.("[data-do]")) pinKey("ok");
+});
+$("#planfile").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  const out = await attempt(async () => {
+    let body;
+    try { body = JSON.parse(await file.text()); } catch { throw new Error("That isn't a house plan this app can read."); }
+    return api("PUT", "api/house", body);
+  });
+  if (out) { plan.error = ""; toast("House plan added"); refresh(false); }
 });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 setInterval(() => { if (!document.hidden) refresh(); }, 60000);

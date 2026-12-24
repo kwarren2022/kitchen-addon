@@ -77,6 +77,34 @@ Tap one to watch it live for up to five minutes. There is no sound. Everybody wh
 Any camera entity in Home Assistant works. For a security recorder, use each camera's smaller second stream (H.264), which
 is easier on the tablet. Many recorders squeeze that stream; `wide: true` stretches it back to 16:9.
 
+## 3D house
+
+**House → 3D house** shows your home from above. Drag to turn it and pinch to zoom. Tap a device to use it, or a room to
+switch all the lights marked in it.
+
+**Add house plan** takes a `house.json` file with the walls and rooms. It stays in this app's data on your Home Assistant.
+**Mark devices → Replace plan** swaps it for a newer one and keeps your devices where they are.
+
+**Mark devices** (grown-up PIN) puts your devices on it: pick one, then tap where it is. Drag to move one, or tap it to
+rename or remove it. Lights, switches, fans, speakers and temperature sensors in Home Assistant can go on it, and so can
+the cameras listed in `cameras`. Everybody who can open Family can use what you mark.
+
+**Airflow** shows where outside air would go. Tap a window or door in the picture to open or close it there, and tap a
+room to try an exhaust fan. **Wind** uses the wind from your weather entity, or any you choose. Set which way the front door
+faces once (grown-up PIN), or the wind will come from the wrong side. It opens nothing in the real house.
+
+It's an estimate for comparing choices: each room counts as one evenly mixed space, windows open halfway, and trees,
+neighboring houses and stairs are left out.
+
+**Heating vents** shares out your system's air. Tap **Mark vents**, then **Add supply** or **Add return**, and tap where it
+is. Give its height on the wall, the grille's size, the pipe behind it and its damper; vents on one damper share it. Set the
+system's size in tons. The page then compares what each room gets with what it needs, from its outside walls, windows and
+temperature, and suggests dampers to turn. Temperatures come from sensors marked on the plan, or listed in `temperatures`
+under the same name as a room. The panel can't move a damper: turn it by hand, then note its new position.
+
+It can't see how long or crooked the pipes are. An air speed reading at every supply (feet a minute, from an inexpensive
+airflow meter) replaces most of the guessing.
+
 ## Doorbell
 
 Works with any doorbell that has a camera entity in Home Assistant. A ring opens its picture on every screen that has

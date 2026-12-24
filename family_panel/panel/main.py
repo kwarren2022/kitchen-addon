@@ -24,10 +24,11 @@ from pydantic import BaseModel, Field, model_validator
 from . import settings
 from .doorbell import Camera, Doorbell
 from .ha import HAError, HomeAssistant
+from .house import SWITCHED, House, Kind, Model, kind_of
 from .photos import MAX_BYTES, MOST, NotAPhoto, Photos
 from .upkeep import MOST as MOST_JOBS, Upkeep, should_tell
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 STATIC_DIR = Path(__file__).parent / "static"
 INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
 CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
@@ -71,7 +72,7 @@ hub = Hub()
 
 
 def on_panel(entity_id: str) -> bool:
-    if entity_id in WATCHED or entity_id in CALENDARS:
+    if entity_id in WATCHED or entity_id in CALENDARS or any(m["entity"] == entity_id for m in house.marks):
         return True
     return any(entity_id.startswith(f"input_boolean.chore_{k}_") or
                entity_id in (f"input_number.{k}_stars", f"input_number.{k}_streak") for k in KIDS)
@@ -137,6 +138,7 @@ photos = Photos()
 doorbell = Doorbell(opts["doorbell_camera"], opts["doorbell_ring"])
 cameras = {c["entity"]: Camera(c["entity"], c["name"]) for c in opts["cameras"]}
 upkeep = Upkeep()
+house = House()
 adding = asyncio.Lock()  # one at a time: opening a big photo takes a lot of memory
 kitchen = httpx.AsyncClient(base_url=KITCHEN_URL, timeout=8)
 
@@ -187,7 +189,7 @@ def fail(message: str, status: int = 400) -> HTTPException:
 @app.get("/", response_class=HTMLResponse)
 async def index():
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    stamp = max(int((STATIC_DIR / f).stat().st_mtime) for f in ("app.js", "style.css"))
+    stamp = max(int((STATIC_DIR / f).stat().st_mtime) for f in ("app.js", "air.js", "vents.js", "house.js", "style.css"))
     return HTMLResponse(html.replace("__VERSION__", f"{VERSION}-{stamp}"), headers={"Cache-Control": "no-cache"})
 
 
@@ -250,6 +252,24 @@ def kid_out(kid: dict) -> dict:
             "streak": int(ha.number(f"input_number.{kid['id']}_streak") or 0), "chores": chores}
 
 
+TO_MPH = {"mph": 1, "km/h": 0.621371, "m/s": 2.236936, "kn": 1.150779, "ft/s": 0.681818}
+
+
+POINTS = "N NNE NE ENE E ESE SE SSE S SSW SW WSW W WNW NW NNW".split()
+
+
+def wind_out(weather: str) -> dict | None:
+    """The wind from the panel's weather, or from another weather service in Home Assistant when that one doesn't say."""
+    for entity in [weather, *sorted(e for e in ha.states if e.startswith("weather.") and e != weather)]:
+        speed, bearing = ha.attr(entity, "wind_speed"), ha.attr(entity, "wind_bearing")
+        factor = TO_MPH.get(ha.attr(entity, "wind_speed_unit") or "mph")
+        if isinstance(bearing, str):  # some services say "NW" instead of 315
+            bearing = POINTS.index(bearing.upper()) * 22.5 if bearing.upper() in POINTS else None
+        if isinstance(speed, (int, float)) and isinstance(bearing, (int, float)) and factor:
+            return {"mph": round(speed * factor), "from": round(bearing) % 360}
+    return None
+
+
 def climate_out() -> dict | None:
     eid = opts["climate"]
     if not eid:
@@ -282,7 +302,8 @@ def snapshot() -> dict:
         "time_zone": ha.config.get("time_zone"), "idle_minutes": opts["idle_minutes"],
         "home": [{"name": c["name"], "state": ha.state(c["person"])} for c in opts["calendars"] if c.get("person")],
         "configured": bool(CALENDARS or KIDS or opts["climate"] or opts["lights"]),
-        "weather": {"state": ha.state(w), "temp": ha.attr(w, "temperature")} if w and ha.state(w) else None,
+        "weather": {"state": ha.state(w), "temp": ha.attr(w, "temperature"),
+                    "celsius": ha.attr(w, "temperature_unit") == "°C", "wind": wind_out(w)} if w and ha.state(w) else None,
         "calendars": [{"id": e, "name": c["name"], "color": c["color"], "missing": e not in ha.states,
                        "features": ha.attr(e, "supported_features") or 0} for e, c in CALENDARS.items()],
         "parent": parent_unlocked(), "kids": [kid_out(k) for k in KIDS.values()],
@@ -297,6 +318,8 @@ def snapshot() -> dict:
                      "online": ha.state(c["entity"]) is not None} for c in opts["cameras"]],
         "doorbell": doorbell.out(ha), "kitchen_panel": KITCHEN_PANEL, "photos": {"count": len(photos.ids), "rev": photos.rev},
         "upkeep": upkeep.out(),
+        "house": {"rev": house.rev, "front": house.front, "vents": house.vents, "marks": [{**m, "state": ha.state(m["entity"]), "unit": ha.attr(m["entity"], "unit_of_measurement") or ""}
+                                              for m in house.marks]},
     }
 
 
@@ -433,8 +456,8 @@ async def live(socket: WebSocket, entity: str) -> None:
             await ha.unsubscribe(sub)
         try:
             await socket.close()
-        except RuntimeError:
-            pass
+        except (RuntimeError, WebSocketDisconnect):
+            pass  # already closed by the screen
 
 
 # ---- calendar ---------------------------------------------------------------------
@@ -858,9 +881,205 @@ async def remind_forever() -> None:
 
 @app.put("/api/lights/{entity_id}")
 async def set_light(entity_id: str, body: On):
-    if entity_id not in {x["entity"] for x in opts["lights"] + opts["night_lights"]}:
+    if entity_id not in {x["entity"] for x in opts["lights"] + opts["night_lights"]} | house.entities(*SWITCHED):
         raise fail("That light isn't on this panel.", 404)
     await ha.call("homeassistant.turn_on" if body.on else "homeassistant.turn_off", entity_id)
+    return {"ok": True}
+
+
+MAX_PLAN = 3_000_000
+
+
+@app.get("/api/house")
+async def house_model(v: int = 0):
+    if not house.rev:
+        raise fail("There's no house plan yet.", 404)
+    return FileResponse(house.model_file, media_type="application/json",
+                        headers={"Cache-Control": "private, max-age=31536000, immutable" if v == house.rev else "no-cache"})
+
+
+@app.put("/api/house")
+async def set_house(request: Request):
+    grown_up()
+    if int(request.headers.get("content-length") or 0) > MAX_PLAN:
+        raise fail("That file is too large to be a house plan.", 413)
+    data = await request.body()
+    if len(data) > MAX_PLAN:
+        raise fail("That file is too large to be a house plan.", 413)
+    try:
+        model = Model.model_validate_json(data)
+    except ValueError:
+        raise fail("That isn't a house plan this app can read.", 415)
+    house.set_model(model)
+    await hub.changed()
+    return {"rev": house.rev}
+
+
+@app.get("/api/house/devices")
+async def house_devices():
+    """What a grown-up can put on the plan. Marking a device lets everybody who can open the panel use it."""
+    grown_up()
+    out = []
+    for eid, full in ha.states.items():
+        attrs = full["a"]
+        kind = kind_of(eid, attrs)
+        if kind and (kind != "camera" or eid in cameras):
+            named = next((x["name"] for group in ("lights", "temperatures", "speakers", "cameras") for x in opts[group] if x["entity"] == eid), None)
+            out.append({"entity": eid, "kind": kind, "name": named or attrs.get("friendly_name") or eid})
+    return {"devices": sorted(out, key=lambda d: d["name"].lower())}
+
+
+class Front(BaseModel):
+    faces: Literal[0, 45, 90, 135, 180, 225, 270, 315]
+
+
+@app.put("/api/house/front")
+async def set_front(body: Front):
+    grown_up()
+    house.set_front(body.faces)
+    await hub.changed()
+    return {"ok": True}
+
+
+class VentIn(BaseModel):
+    type: Literal["supply", "return"]
+    place: Literal["floor", "low", "high", "ceiling"]
+    width: float = Field(ge=2, le=60)  # the grille, in inches
+    height: float = Field(ge=2, le=60)
+    pipe: float = Field(default=6, ge=3, le=24)  # the pipe behind a supply, in inches across
+    fpm: float | None = Field(default=None, gt=0, le=3000)  # air speed somebody measured at the grille
+    damper: str | None = Field(default=None, max_length=20)
+    new_damper: str | None = Field(default=None, min_length=1, max_length=40)
+    floor: str = Field(max_length=30)
+    x: float = Field(ge=-1e5, le=1e5)
+    y: float = Field(ge=-1e5, le=1e5)
+
+
+class DamperIn(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    open: Literal[0, 25, 50, 75, 100]
+
+
+class SystemIn(BaseModel):
+    tons: Literal[1.5, 2, 2.5, 3, 3.5, 4, 5]
+
+
+def vent_or_404(vent_id: str) -> dict:
+    vent = next((v for v in house.vents["vents"] if v["id"] == vent_id), None)
+    if not vent:
+        raise fail("That vent is no longer on the plan.", 404)
+    return vent
+
+
+async def put_vent(vent: dict | None, body: VentIn) -> dict:
+    if body.damper and not house.find_damper(body.damper):
+        raise fail("That damper no longer exists.", 404)
+    out = house.put_vent(vent, body.model_dump())
+    await hub.changed()
+    return out
+
+
+@app.post("/api/house/vents", status_code=201)
+async def add_vent(body: VentIn):
+    grown_up()
+    if len(house.vents["vents"]) >= 200:
+        raise fail("The plan is full. Remove a vent first.", 409)
+    return await put_vent(None, body)
+
+
+@app.put("/api/house/vents/{vent_id}")
+async def change_vent(vent_id: str, body: VentIn):
+    grown_up()
+    return await put_vent(vent_or_404(vent_id), body)
+
+
+@app.delete("/api/house/vents/{vent_id}")
+async def remove_vent(vent_id: str):
+    grown_up()
+    house.vents["vents"].remove(vent_or_404(vent_id))
+    house.save_vents()
+    await hub.changed()
+    return {"ok": True}
+
+
+@app.put("/api/house/dampers/{damper_id}")
+async def set_damper(damper_id: str, body: DamperIn):
+    """Notes where a damper was turned to. Nothing in the house moves."""
+    grown_up()
+    damper = house.find_damper(damper_id)
+    if not damper:
+        raise fail("That damper no longer exists.", 404)
+    damper.update(body.model_dump())
+    house.save_vents()
+    await hub.changed()
+    return damper
+
+
+@app.put("/api/house/system")
+async def set_system(body: SystemIn):
+    grown_up()
+    house.vents["tons"] = body.tons
+    house.save_vents()
+    await hub.changed()
+    return {"ok": True}
+
+
+class MarkEdit(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    kind: Kind
+    floor: str = Field(max_length=30)
+    x: float = Field(ge=-1e5, le=1e5)
+    y: float = Field(ge=-1e5, le=1e5)
+
+
+class MarkIn(MarkEdit):
+    entity: str = Field(max_length=255)
+
+
+def mark_or_404(mark_id: str) -> dict:
+    mark = house.find(mark_id)
+    if not mark:
+        raise fail("That device is no longer on the plan.", 404)
+    return mark
+
+
+def check_kind(entity: str, kind: str) -> None:
+    natural = kind_of(entity, (ha.states.get(entity) or {}).get("a") or {})
+    if natural != kind and not {natural, kind} <= {"light", "plug"}:  # a switch can be shown as either
+        raise fail("That device can't be shown that way.")
+
+
+@app.post("/api/house/marks", status_code=201)
+async def add_mark(body: MarkIn):
+    grown_up()
+    if body.entity not in ha.states or body.entity.startswith("camera.") and body.entity not in cameras:
+        raise fail("Home Assistant doesn't have that device.", 404)
+    check_kind(body.entity, body.kind)
+    if len(house.marks) >= 200:
+        raise fail("The plan is full. Remove a device first.", 409)
+    mark = house.add(body.model_dump())
+    await hub.changed()
+    return mark
+
+
+@app.put("/api/house/marks/{mark_id}")
+async def change_mark(mark_id: str, body: MarkEdit):
+    grown_up()
+    mark = mark_or_404(mark_id)
+    if body.kind != mark["kind"]:
+        check_kind(mark["entity"], body.kind)
+    mark.update(body.model_dump())
+    house.save()
+    await hub.changed()
+    return mark
+
+
+@app.delete("/api/house/marks/{mark_id}")
+async def remove_mark(mark_id: str):
+    grown_up()
+    house.marks.remove(mark_or_404(mark_id))
+    house.save()
+    await hub.changed()
     return {"ok": True}
 
 
@@ -871,7 +1090,7 @@ class SpeakerIn(BaseModel):
 
 @app.put("/api/speakers/{entity_id}")
 async def set_speaker(entity_id: str, body: SpeakerIn):
-    if entity_id not in {x["entity"] for x in opts["speakers"]}:
+    if entity_id not in {x["entity"] for x in opts["speakers"]} | house.entities("media_player"):
         raise fail("That speaker isn't on this panel.", 404)
     if body.action == "play_pause":
         await ha.call("media_player.media_play_pause", entity_id)

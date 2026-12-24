@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+- 3D house: House > 3D house shows your floor plan in 3D. Lit rooms glow, and tapping a room or a device switches it.
+- Mark devices puts anything from Home Assistant where it is in the house, and moves or removes it later. Needs the grown-up PIN.
+- Airflow: 3D house > Airflow estimates how outside air moves through the rooms. Open and close windows and doors on the picture, change the wind or use the wind right now, and see which rooms stay stale.
+- Heating vents: mark supplies, returns and dampers on the plan with their size and height. It estimates how the air is shared between the rooms and which dampers to try.
+
 ## 0.6.0
 - Cameras: House > Cameras shows a current picture from each camera you list on the Configuration tab. Tap one to watch it live.
 

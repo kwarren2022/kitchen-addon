@@ -1,0 +1,352 @@
+// The 3D house. Loaded only when somebody opens that page, because the 3D library is large.
+import * as T from "./three-0.188.0.min.js";
+
+const LOW = 50;        // inches: walls cut down, so the rooms show
+const DOOR = 80, SILL = 34;
+const FLOORS = ["#d9c7a3", "#c3d3c6", "#d5c0b4", "#bccbd6", "#cfc8dd", "#d8d3b0"];
+const ICONS = {
+  light: "M9 18h6M10 21h4M8.5 15.5a6 6 0 117 0V18h-7z", plug: "M9 3v5M15 3v5M6 8h12v3a6 6 0 01-12 0zM12 17v4",
+  fan: "M12 12c-6-1-7-8-2-8 3 0 3 4 2 8zM12 12c6 1 7 8 2 8-3 0-3-4-2-8zM12 12c1-6 8-7 8-2 0 3-4 3-8 2zM12 12c-1 6-8 7-8 2 0-3 4-3 8-2z",
+  speaker: "M6 3h12v18H6zM12 7v.01M12 11a3 3 0 100 6 3 3 0 000-6z", temperature: "M10 14V5a2 2 0 014 0v9a4 4 0 11-4 0z",
+  supply: "M4 20h16M12 16V4M7 9l5-5 5 5", return: "M4 20h16M12 4v12M7 11l5 5 5-5",
+  camera: "M3 8h12v9H3zM15 11l6-3v9l-6-3z",
+};
+
+function inside([x, y], ring) {
+  let is = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [a, b] = ring[i], [c, d] = ring[j];
+    if (b > y !== d > y && x < (c - a) * (y - b) / (d - b) + a) is = !is;
+  }
+  return is;
+}
+const holds = (room, at) => inside(at, room.outer) && !room.holes.some((h) => inside(at, h));
+
+function shapeOf(s) {
+  const pts = (r) => r.map(([x, y]) => new T.Vector2(x, y)), shape = new T.Shape(pts(s.outer));
+  shape.holes = s.holes.map((h) => new T.Path(pts(h)));
+  return shape;
+}
+
+const AIR = { good: "#7fc6e6", some: "#ecd07e", poor: "#e08a78", right: "#7fc6e6", high: "#ecd07e", low: "#e08a78", none: "#b5b0a4" };
+const STREAKS = 900, OUTSIDE = 160;
+
+// on: { mark(id), room(ids), place(x, y), move(id, x, y), vent(id), space(room) }. The plan is in inches with z up; the screen has y up.
+export function createHouse(on) {
+  const host = document.createElement("div"), canvas = document.createElement("canvas"), layer = document.createElement("div");
+  host.className = "house3d"; layer.className = "pins";
+  canvas.setAttribute("aria-hidden", "true");  // everything it shows can also be reached through the buttons on top
+  host.append(canvas, layer);
+  const gl = new T.WebGLRenderer({ canvas, antialias: true });  // throws where 3D isn't available
+  const scene = new T.Scene(), camera = new T.PerspectiveCamera(28, 1, 1, 1000), plan = new T.Group();
+  const controls = new T.OrbitControls(camera, canvas), ray = new T.Raycaster();
+  controls.enableDamping = false; controls.maxPolarAngle = 0.95; controls.minDistance = 12; controls.maxDistance = 300;
+  controls.screenSpacePanning = false;
+  plan.rotation.x = -Math.PI / 2; plan.scale.setScalar(1 / 12);
+  const ground = new T.Mesh(new T.PlaneGeometry(20000, 20000), new T.MeshLambertMaterial());
+  ground.position.z = -3;
+  const sky = new T.HemisphereLight("#ffffff", "#8a8a80", 2.1), sun = new T.DirectionalLight("#fff3dd", 1.5);
+  sun.position.set(-40, 70, 45);
+  scene.add(plan, sky, sun);
+  const glowPicture = (() => {
+    const c = document.createElement("canvas"); c.width = c.height = 128;
+    const g = c.getContext("2d"), r = g.createRadialGradient(64, 64, 4, 64, 64, 64);
+    r.addColorStop(0, "#ffcf6bdd"); r.addColorStop(1, "#ffcf6b00"); g.fillStyle = r; g.fillRect(0, 0, 128, 128);
+    return new T.CanvasTexture(c);
+  })();
+
+  let model = null, floor = null, marks = [], editing = false, tall = false, dark = null, rooms = [], glows = [], pins = new Map(), names = [], wanted = 0, drag = null;
+
+  // ---- airflow: streaks that drift the way the air would
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+  let air = null, shown = null, vents = new Map(), streaks = null, bits = [], last = 0;
+  const pick = (list) => list[Math.floor(Math.random() * list.length)];
+  function fresh(b) {
+    b.life = 1 + Math.random() * 4; b.age = 0;
+    if (b.outside) {
+      const [x0, y0, x1, y1] = air.around;
+      b.x = x0 + Math.random() * (x1 - x0); b.y = y0 + Math.random() * (y1 - y0);
+      return;
+    }
+    if (air.spouts && Math.random() < 0.6) {
+      const s = pick(air.spouts), a = Math.random() * 7;
+      if (s) { b.x = s[0] + Math.cos(a) * 14; b.y = s[1] + Math.sin(a) * 14; return; }
+    }
+    const way = Math.random() < 0.5 && air.inlets.length ? pick(air.inlets) : null;
+    if (way) enter(b, way, way.rooms[0] < 0 ? 1 : 0); else [b.x, b.y] = air.flow.spot(pick(air.flow.list));
+  }
+  function enter(b, way, side) {  // just inside the room on that side of an opening
+    const [x1, y1, x2, y2] = way.box, across = x2 - x1 > y2 - y1, t = 0.15 + Math.random() * 0.7;
+    b.x = across ? x1 + t * (x2 - x1) : way.ends[side][0]; b.y = across ? way.ends[side][1] : y1 + t * (y2 - y1);
+  }
+  function velocity(b) {  // inches a second on screen: slow air is sped up so it can be seen
+    if (b.outside) { if (air.spouts) return [0, 0]; const s = Math.min(90, air.wind * 30); return [air.toward[0] * s, air.toward[1] * s]; }
+    const c = air.flow.cell(b.x, b.y);
+    if (c < 0 || air.flow.room[c] < 0) return null;
+    const u = air.flow.u[c], v = air.flow.v[c], s = Math.hypot(u, v);
+    if (s < 1e-4) return [0, 0];
+    const k = Math.min(110, 130 * Math.sqrt(s)) / s;
+    return [u * k, v * k];
+  }
+  function drift(dt) {
+    const at = streaks.geometry.attributes.position, tint = streaks.geometry.attributes.color;
+    bits.forEach((b, i) => {
+      b.age += dt;
+      let v = b.age < b.life ? velocity(b) : null;
+      if (v && !b.outside) {
+        const c = air.flow.cell(b.x, b.y), way = air.ways[air.flow.way[c]];
+        if (way && Math.random() < dt * 12) {  // through the opening, if the air is going that way
+          const here = air.flow.room[c], side = way.rooms[0] === here ? 1 : 0, leaving = side ? way.flow > 0 : way.flow < 0;
+          if (leaving) { if (way.rooms[side] < 0) v = null; else { enter(b, way, side); v = velocity(b); } }
+        }
+      }
+      if (v) { b.x += v[0] * dt; b.y += v[1] * dt; if (b.outside && air.inside(b.x, b.y)) v = null; }
+      if (!v) { fresh(b); v = [0, 0]; }
+      const ink = b.outside ? air.ink : [1, 1, 1], reach = still.matches ? 0.9 : b.outside ? 0.35 : 0.6, show = Math.min(1, b.age * 3, (b.life - b.age) * 3) * (Math.hypot(...v) > 2 ? 1 : 0), z = b.outside ? 14 : 34;
+      at.setXYZ(i * 2, b.x, b.y, z); at.setXYZ(i * 2 + 1, b.x - v[0] * reach, b.y - v[1] * reach, z);
+      tint.setXYZW(i * 2, ...ink, show); tint.setXYZW(i * 2 + 1, ...ink, show * 0.15);
+    });
+    at.needsUpdate = tint.needsUpdate = true;
+  }
+  function blow(now) {
+    if (!air || !host.isConnected || still.matches) { last = 0; return; }
+    requestAnimationFrame(blow);
+    if (now - last < 30) return;  // about 30 pictures a second is plenty, and kinder to a wall tablet
+    drift(Math.min(0.1, (now - (last || now - 33)) / 1000)); last = now; draw();
+  }
+  function setAir(next) {
+    const was = air;
+    air = next && { ...next };
+    if (streaks) streaks.visible = Boolean(air);
+    if (!air) { for (const el of vents.values()) el.remove(); vents.clear(); return; }
+    air.inlets = air.ways.filter((w) => w.outside && w.open && (w.rooms[0] < 0 ? w.flow : -w.flow) > 1e-4);
+    const all = floor.walls.flatMap((w) => w.outer), xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
+    air.around = [Math.min(...xs) - 200, Math.min(...ys) - 200, Math.max(...xs) + 200, Math.max(...ys) + 200];
+    air.inside = (x, y) => floor.walls.some((w) => inside([x, y], w.outer)) || rooms.some((r) => inside([x, y], r.outer));
+    const c = new T.Color(dark ? "#ffffff" : "#0b3a5c"); air.ink = [c.r, c.g, c.b];
+    if (!streaks) {
+      const g = new T.BufferGeometry(), n = (STREAKS + OUTSIDE) * 2;
+      g.setAttribute("position", new T.BufferAttribute(new Float32Array(n * 3), 3)); g.setAttribute("color", new T.BufferAttribute(new Float32Array(n * 4), 4));
+      streaks = new T.LineSegments(g, new T.LineBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false }));
+      streaks.frustumCulled = false; streaks.userData.keep = true;
+      bits = Array.from({ length: STREAKS + OUTSIDE }, (_, i) => ({ outside: i >= STREAKS, x: 0, y: 0, age: 0, life: 0 }));
+    }
+    plan.add(streaks); streaks.visible = true;
+    if (!was || was.flow !== air.flow) for (const b of bits) { fresh(b); b.age = Math.random() * b.life; }
+    const doors = air.spouts ? [] : air.ways;
+    for (const [id, el] of vents) if (!doors.some((w) => w.id === id)) { el.remove(); vents.delete(id); }
+    for (const w of doors) {
+      if (w.id == null) continue;
+      let el = vents.get(w.id);
+      if (!el) {
+        el = document.createElement("button"); el.dataset.id = w.id; el.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg>';
+        vents.set(w.id, el); layer.append(el);
+      }
+      el.className = `vent ${w.outside ? "outer" : ""} ${w.open ? "on" : ""}`;
+      el.firstChild.firstChild.setAttribute("d", w.open ? "M3 9h11a3 3 0 10-3-3M3 14h15a3 3 0 11-3 3" : "M6 12h12");
+      el.setAttribute("aria-label", w.name); el.setAttribute("aria-pressed", w.open); el.title = `${w.name}: ${w.open ? "open" : "closed"}`;
+    }
+    if (still.matches) { drift(0.01); draw(); } else if (!last) { last = 1; requestAnimationFrame(blow); }
+  }
+
+  const paint = () => {
+    wanted = 0;
+    if (!host.isConnected || !floor) return;
+    gl.render(scene, camera);
+    const w = host.clientWidth, h = host.clientHeight, v = new T.Vector3();
+    const put = (el, x, y) => {
+      v.set(x, y, 0); plan.localToWorld(v).project(camera);
+      el.style.transform = `translate(${((v.x + 1) * w / 2).toFixed(1)}px,${((1 - v.y) * h / 2).toFixed(1)}px) translate(-50%,-50%)`;
+      el.style.visibility = v.z > 1 || Math.abs(v.x) > 1.05 || Math.abs(v.y) > 1.05 ? "hidden" : "";
+      return [v.x * w / 2, v.y * h / 2];
+    };
+    const taken = [];
+    for (const [id, el] of pins) { const m = drag?.id === id && drag.at ? { x: drag.at[0], y: drag.at[1] } : marks.find((q) => q.id === id); taken.push(put(el, m.x, m.y)); }
+    if (air && !air.spouts) for (const w of air.ways) if (w.id != null) put(vents.get(w.id), ...w.at);
+    const perInch = h / (2 * Math.tan(camera.fov * Math.PI / 360) * camera.position.distanceTo(controls.target)) / 12;
+    for (const n of names) {
+      const half = n.el.textContent.length * 3.8, [x, y] = put(n.el, ...n.at);
+      n.el.hidden = n.wide * perInch < half * 2 || taken.some(([a, b]) => Math.abs(a - x) < half + 24 && Math.abs(b - 8 - y) < 40);  // a device covers it
+    }
+  };
+  const draw = () => { wanted ||= requestAnimationFrame(paint); };
+  controls.addEventListener("change", draw);
+  const resize = () => {
+    const w = host.clientWidth, h = host.clientHeight;
+    if (!w || !h) return;
+    gl.setPixelRatio(Math.min(devicePixelRatio || 1, 2)); gl.setSize(w, h, false);
+    const before = camera.aspect; camera.aspect = w / h; camera.updateProjectionMatrix();
+    if (floor && Math.abs(before - camera.aspect) > 0.05) home(); else draw();
+  };
+  new ResizeObserver(resize).observe(host);
+
+  function home() {
+    const xs = floor.walls.flatMap((q) => q.outer.map((p) => p[0])), ys = floor.walls.flatMap((q) => q.outer.map((p) => p[1]));
+    const wide = (Math.max(...xs) - Math.min(...xs)) / 12, deep = (Math.max(...ys) - Math.min(...ys)) / 12;
+    const side = camera.aspect < 0.95 && wide > deep, [across, away] = side ? [deep, wide] : [wide, deep];  // a tall phone sees a wide house from its end
+    const half = Math.tan(camera.fov * Math.PI / 360), far = Math.max(across / 2 / (half * camera.aspect), away / 2 / half * 0.85) * 1.12 + away * 0.3;
+    controls.target.set(0, 0, 0);
+    camera.position.set(side ? far * 0.45 : 0, far * (side ? 0.89 : 0.83), side ? 0 : far * 0.56);
+    controls.update(); draw();
+  }
+
+  function clear() {
+    for (const c of [...plan.children]) if (c !== ground && !c.userData.keep) { plan.remove(c); c.geometry?.dispose(); c.material?.dispose(); }
+  }
+  const add = (geometry, material, z = 0) => { const mesh = new T.Mesh(geometry, material); mesh.position.z = z; plan.add(mesh); return mesh; };
+  function block([x1, y1, x2, y2], from, to, material) {
+    if (to <= from) return;
+    add(new T.BoxGeometry(x2 - x1, y2 - y1, to - from), material).position.set((x1 + x2) / 2, (y1 + y2) / 2, (from + to) / 2);
+  }
+
+  function build() {
+    clear();
+    const top = tall ? floor.height : Math.min(LOW, floor.height), flat = (color, more) => new T.MeshLambertMaterial({ color, ...more });
+    const wall = dark ? "#dfe6e0" : "#f6f2ea", glass = () => flat("#8fc4dd", { transparent: true, opacity: 0.45 });
+    scene.background = new T.Color(dark ? "#0f1f19" : "#e4ebe2");
+    ground.material.color.set(dark ? "#1b3329" : "#c9d8c2");
+    const all = model.floors.flatMap((f) => f.walls.flatMap((q) => q.outer)), xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
+    plan.position.set(-(Math.max(...xs) + Math.min(...xs)) / 24, 0, (Math.max(...ys) + Math.min(...ys)) / 24);
+    plan.add(ground);
+    rooms = floor.rooms.map((room, i) => {
+      const color = room.name ? FLOORS[i % FLOORS.length] : "#b5b0a4", mesh = add(new T.ShapeGeometry(shapeOf(room)), flat(color));
+      mesh.userData.color = color;
+      return { ...room, mesh };
+    });
+    for (const w of floor.walls) add(new T.ExtrudeGeometry(shapeOf(w), { depth: top, bevelEnabled: false }), flat(wall));
+    for (const { kind, box } of floor.openings) {
+      const [x1, y1, x2, y2] = box, across = x2 - x1 > y2 - y1;
+      const thin = across ? [x1, (y1 + y2) / 2 - 1, x2, (y1 + y2) / 2 + 1] : [(x1 + x2) / 2 - 1, y1, (x1 + x2) / 2 + 1, y2];
+      block(box, -2, kind === "window" ? Math.min(SILL, top) : 0.2, flat(kind === "window" ? wall : "#b9a888"));
+      block(box, DOOR, top, flat(wall));
+      if (kind === "window") block(thin, SILL, Math.min(DOOR, top), glass());
+      if (kind === "glass") block(thin, 0, Math.min(DOOR, top), glass());
+      if (kind === "garage" || kind === "door") block(thin, 0, Math.min(DOOR, top), flat(kind === "garage" ? "#d8d8d2" : "#8a5a3c"));
+    }
+    for (const t of floor.things) block(t.box, 0, t.height, flat(t.kind === "sofa" ? "#8c98a6" : "#eef1f2"));
+    layer.querySelectorAll(".roomname").forEach((n) => n.remove());
+    names = floor.rooms.filter((r) => r.name).map((r) => {
+      const el = document.createElement("span"); el.className = "roomname"; el.textContent = r.name; layer.prepend(el);
+      const x = r.outer.map((p) => p[0]);
+      return { el, at: r.label, wide: Math.max(...x) - Math.min(...x) };
+    });
+  }
+
+  // A lit room gets a warm floor. A light outside gets a pool of light on the ground.
+  function light() {
+    for (const g of glows) { plan.remove(g); g.geometry.dispose(); g.material.dispose(); }
+    glows = [];
+    if (!floor) return;
+    if (air) {
+      for (const [i, r] of rooms.entries()) {
+        const a = air.rooms.find((q) => q.room === i);
+        r.mesh.material.color.set(a ? AIR[a.grade] : "#b5b0a4"); r.mesh.material.emissive.set(0);
+      }
+      sky.intensity = dark ? 1.9 : 2.1; sun.intensity = dark ? 1.3 : 1.5;
+      return draw();
+    }
+    const lit = marks.filter((m) => m.floor === floor.id && m.kind === "light" && m.state === "on"), warm = new T.Color("#ff9d2e");
+    for (const r of rooms) {
+      const is = lit.some((m) => holds(r, [m.x, m.y]));
+      r.mesh.material.color.set(is ? "#ffd27a" : r.mesh.userData.color);
+      r.mesh.material.emissive.copy(warm).multiplyScalar(is ? 0.4 : 0);
+    }
+    for (const m of lit) if (!rooms.some((r) => holds(r, [m.x, m.y]))) {
+      const g = add(new T.CircleGeometry(130, 32), new T.MeshBasicMaterial({ map: glowPicture, transparent: true, depthWrite: false }), 0.5);
+      g.position.set(m.x, m.y, 0.5); glows.push(g);
+    }
+    sky.intensity = dark ? 1.9 : 2.1; sun.intensity = dark ? 1.3 : 1.5;
+    draw();
+  }
+
+  function drawPins() {
+    const here = air && !air.spouts ? [] : marks.filter((m) => m.floor === floor?.id);
+    for (const [id, el] of pins) if (!here.some((m) => m.id === id)) { el.remove(); pins.delete(id); }
+    for (const m of here) {
+      let el = pins.get(m.id);
+      if (!el) {
+        el = document.createElement("button"); el.className = "spot"; el.dataset.id = m.id;
+        el.innerHTML = '<span class="ball"></span><span class="tag"></span>';
+        pins.set(m.id, el); layer.append(el);
+      }
+      if (m.kind === "supply" || m.kind === "return") {
+        el.className = `spot ${m.kind}`; el.setAttribute("aria-label", `${m.label}, ${m.name}. Change`);
+        const icon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[m.kind]}"/></svg>`;
+        if (el.dataset.ball !== icon) { el.firstChild.innerHTML = icon; el.dataset.ball = icon; }
+        el.lastChild.textContent = m.name;
+        continue;
+      }
+      const gone = m.state == null, degrees = m.kind === "temperature";
+      const says = gone ? "offline" : degrees ? `${Math.round(m.state)}°` : m.kind === "camera" ? "" : m.kind === "speaker" ? { playing: "playing", paused: "paused" }[m.state] || "off" : m.state === "on" ? "on" : "off";
+      el.classList.toggle("on", !gone && !degrees && (m.state === "on" || m.state === "playing"));
+      el.classList.toggle("gone", gone);
+      el.setAttribute("aria-label", [m.name, says].filter(Boolean).join(", ") + (editing ? ". Change or remove" : ""));
+      const ball = degrees && !gone ? `<b>${says}</b>` : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[m.kind]}"/></svg>`;
+      if (el.dataset.ball !== ball) { el.firstChild.innerHTML = ball; el.dataset.ball = ball; }
+      el.lastChild.textContent = m.name;
+    }
+    draw();
+  }
+
+  function groundAt(e) {
+    const r = canvas.getBoundingClientRect();
+    ray.setFromCamera(new T.Vector2((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2), camera);
+    const o = ray.ray.origin, d = ray.ray.direction;
+    if (d.y >= -0.01) return null;
+    const p = o.clone().addScaledVector(d, -o.y / d.y); plan.worldToLocal(p);
+    return [Math.round(p.x * 10) / 10, Math.round(p.y * 10) / 10];
+  }
+
+  // A press that doesn't move is a tap; anything else turns the house.
+  let down = null, fingers = 0;
+  canvas.addEventListener("pointerdown", (e) => { down = ++fingers === 1 ? [e.clientX, e.clientY, Date.now()] : null; });
+  for (const type of ["pointerup", "pointercancel"]) addEventListener(type, () => { fingers = Math.max(0, fingers - 1); }, true);
+  canvas.addEventListener("pointerup", (e) => {
+    if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 8 || Date.now() - down[2] > 600) return;
+    down = null;
+    const at = groundAt(e);
+    if (!at) return;
+    if (editing) return on.place(...at);
+    if (air) { const i = rooms.findIndex((r) => holds(r, at)); if (air.rooms.some((r) => r.room === i)) on.space(i); return; }
+    const room = rooms.find((r) => holds(r, at));
+    if (room) on.room(marks.filter((m) => m.floor === floor.id && m.kind === "light" && m.state != null && holds(room, [m.x, m.y])), room.name);
+  });
+  layer.addEventListener("pointerdown", (e) => {
+    const el = e.target.closest(".spot");
+    if (!el || !editing) return;
+    drag = { id: el.dataset.id, from: [e.clientX, e.clientY], at: null };
+    el.setPointerCapture(e.pointerId);
+  });
+  layer.addEventListener("pointermove", (e) => {
+    if (!drag || !drag.at && Math.hypot(e.clientX - drag.from[0], e.clientY - drag.from[1]) < 8) return;
+    drag.at = groundAt(e) || drag.at; draw();
+  });
+  layer.addEventListener("pointercancel", () => { drag = null; draw(); });
+  layer.addEventListener("click", (e) => {
+    const vent = e.target.closest(".vent");
+    if (vent) return on.vent(+vent.dataset.id);
+    const el = e.target.closest(".spot"), moved = drag?.at;
+    if (el && moved) {
+      const m = marks.find((q) => q.id === el.dataset.id); [m.x, m.y] = moved;  // stays put while it is being saved
+      on.move(m.id, ...moved); light();
+    } else if (el) on.mark(el.dataset.id);
+    drag = null; draw();
+  });
+
+  return {
+    host, home,
+    show(next) {  // { model, floor, marks, editing, tall, air }
+      const isDark = matchMedia("(prefers-color-scheme: dark)").matches, was = floor;
+      const rebuild = next.model !== model || next.floor !== floor?.id || next.tall !== tall || isDark !== dark;
+      ({ model, editing, tall } = next); dark = isDark;
+      if (!drag) marks = next.marks.map((m) => ({ ...m }));
+      floor = model.floors.find((f) => f.id === next.floor) || model.floors[0];
+      host.classList.toggle("editing", editing);
+      if (rebuild) build();
+      if (rebuild || next.air !== shown) { shown = next.air; setAir(shown); }
+      light();
+      drawPins();
+      if (!was) { resize(); home(); }
+    },
+  };
+}

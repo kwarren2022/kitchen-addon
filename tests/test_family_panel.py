@@ -1,4 +1,5 @@
 """Family Panel against a pretend Home Assistant and the real Kitchen List. Run with: pytest tests"""
+import shutil
 import socket
 import subprocess
 import sys
@@ -462,3 +463,109 @@ print("fine")"""
     out = subprocess.run([sys.executable, "-c", code], cwd=run_panel.ROOT / "family_panel", capture_output=True, text=True,
                          env={**__import__("os").environ, "DATA_DIR": str(tmp_path)})
     assert out.stdout.strip() == "fine", out.stderr
+
+
+SQUARE = {"outer": [[0, 0], [120, 0], [120, 120], [0, 120]], "holes": []}
+PLAN = {"unit": "inch", "floors": [{"id": "main", "name": "Main floor", "height": 96, "walls": [SQUARE], "openings": [{"kind": "door", "box": [0, 0, 30, 5]}],
+                                    "rooms": [{"name": "Den", "label": [60, 60], **SQUARE}], "things": []}]}
+SHED = {"entity": "switch.secret", "kind": "light", "name": "Shed", "floor": "main", "x": 60, "y": 60}
+
+
+def test_house_plan_and_marks(env):
+    # Nothing works without a grown-up, and an unmarked device can't be switched.
+    assert env.get("/api/house").status_code == 404
+    for call in (env.put("/api/house", json=PLAN), env.get("/api/house/devices"), env.post("/api/house/marks", json=SHED)):
+        assert call.status_code == 403
+    assert env.put("/api/lights/switch.secret", json={"on": True}).status_code == 404
+
+    unlock(env)
+    for bad in ({}, {**PLAN, "floors": []}, {**PLAN, "floors": [{**PLAN["floors"][0], "id": "<b>"}]}):
+        assert env.put("/api/house", json=bad).status_code == 415
+    assert env.put("/api/house", content=b" " * 3_000_001).status_code == 413
+    rev = env.put("/api/house", json=PLAN).raise_for_status().json()["rev"]
+    assert env.get("/api/state").json()["house"] == {"rev": rev, "front": None, "vents": {"vents": [], "dampers": [], "tons": 3}, "marks": []}
+    assert env.get(f"/api/house?v={rev}").json()["floors"][0]["rooms"][0]["name"] == "Den"
+
+    found = {d["entity"]: d["kind"] for d in env.get("/api/house/devices").json()["devices"]}
+    assert found["switch.gazebo"] == "light" and found["switch.secret"] == "plug" and found["sensor.playroom"] == "temperature"
+    assert "camera.secret" not in found and not any(e.startswith(("input_", "automation.", "person.")) for e in found)
+    for bad, code in (({"entity": "switch.nope"}, 404), ({"entity": "camera.secret", "kind": "camera"}, 404),
+                      ({"entity": "input_boolean.parent_mode"}, 400), ({"kind": "speaker"}, 400), ({"name": ""}, 422)):
+        assert env.post("/api/house/marks", json={**SHED, **bad}).status_code == code
+
+    mark = env.post("/api/house/marks", json=SHED).raise_for_status().json()
+    env.put("/api/lights/switch.secret", json={"on": True}).raise_for_status()
+    assert wait(lambda: env.get("/api/state").json()["house"]["marks"][0]["state"] == "on")  # kept current like the rest
+    moved = {k: v for k, v in SHED.items() if k != "entity"} | {"x": 10, "name": "Shed door"}
+    assert env.put(f"/api/house/marks/{mark['id']}", json={**moved, "kind": "camera"}).status_code == 400
+    assert env.put(f"/api/house/marks/{mark['id']}", json=moved).json()["x"] == 10
+    env.delete(f"/api/house/marks/{mark['id']}").raise_for_status()
+    assert env.delete(f"/api/house/marks/{mark['id']}").status_code == 404
+    assert env.put("/api/lights/switch.secret", json={"on": False}).status_code == 404
+
+
+def test_house_marks_survive_a_restart_and_a_bad_file(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(run_panel.ROOT / "family_panel"))
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    from panel.house import House, Model
+    house = House()
+    house.set_model(Model.model_validate(PLAN))
+    house.add(dict(SHED))
+    again = House()
+    assert again.marks[0]["name"] == "Shed" and again.rev and again.entities("switch") == {"switch.secret"} and not again.entities("camera")
+    (tmp_path / "house-marks.json").write_text("{oops")
+    assert House().marks == [] and (tmp_path / "house-marks.bad").exists()
+
+
+def test_wind_and_front_of_the_house(env):
+    assert env.get("/api/state").json()["weather"]["wind"] == {"mph": 10, "from": 315}
+    assert env.put("/api/house/front", json={"faces": 90}).status_code == 403
+    unlock(env)
+    assert env.put("/api/house/front", json={"faces": 91}).status_code == 422
+    env.put("/api/house/front", json={"faces": 90}).raise_for_status()
+    assert env.get("/api/state").json()["house"]["front"] == 90
+
+
+VENT = {"type": "supply", "place": "low", "width": 10, "height": 4, "floor": "main", "x": 60, "y": 10}
+
+
+def test_vents_and_dampers(env):
+    assert env.post("/api/house/vents", json=VENT).status_code == 403
+    assert env.put("/api/house/system", json={"tons": 2}).status_code == 403
+    unlock(env)
+    for bad, code in (({"width": 0}, 422), ({"place": "roof"}, 422), ({"damper": "nope"}, 404)):
+        assert env.post("/api/house/vents", json={**VENT, **bad}).status_code == code
+    first = env.post("/api/house/vents", json={**VENT, "new_damper": "Hall"}).raise_for_status().json()
+    second = env.post("/api/house/vents", json={**VENT, "x": 90, "damper": first["damper"]}).raise_for_status().json()
+    env.put(f"/api/house/dampers/{first['damper']}", json={"name": "Hall", "open": 50}).raise_for_status()
+    assert env.put(f"/api/house/dampers/{first['damper']}", json={"name": "Hall", "open": 40}).status_code == 422
+    # A reading remembers where the damper was, and keeps it when something else changes.
+    url = f"/api/house/vents/{second['id']}"
+    read = {**VENT, "damper": first["damper"], "fpm": 500}
+    assert env.put(url, json=read).json()["fpm_at"] == 50
+    env.put(f"/api/house/dampers/{first['damper']}", json={"name": "Hall", "open": 100}).raise_for_status()
+    assert env.put(url, json={**read, "x": 95}).json()["fpm_at"] == 50
+    env.put("/api/house/system", json={"tons": 2.5}).raise_for_status()
+    vents = env.get("/api/state").json()["house"]["vents"]
+    assert vents["tons"] == 2.5 and len(vents["vents"]) == 2 and [d["open"] for d in vents["dampers"]] == [100]
+    for vent in (first, second):
+        env.delete(f"/api/house/vents/{vent['id']}").raise_for_status()
+    assert env.get("/api/state").json()["house"]["vents"]["dampers"] == []  # gone with its last vent
+    assert env.delete(url).status_code == 404
+
+
+def test_wind_from_another_weather_service(monkeypatch):
+    monkeypatch.syspath_prepend(str(run_panel.ROOT / "family_panel"))
+    from panel import main
+    monkeypatch.setattr(main.ha, "states", {"weather.a": {"s": "sunny", "a": {}}, "weather.b": {"s": "sunny", "a": {"wind_speed": 5, "wind_bearing": "ese"}}})
+    assert main.wind_out("weather.a") == {"mph": 5, "from": 112}
+
+
+@pytest.mark.parametrize("check", ["air_check.mjs", "vents_check.mjs"])
+def test_airflow_estimate(check):
+    """The estimate runs in the browser, so this needs Node."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node isn't installed")
+    out = subprocess.run([node, str(run_panel.ROOT / "tests" / check)], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr

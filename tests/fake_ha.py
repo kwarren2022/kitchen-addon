@@ -35,7 +35,7 @@ CALS = {
     "calendar.google": [event("Work trip", at(5, 8), at(5, 17))],
 }
 STATES = {
-    "weather.home": ("cloudy", {"temperature": 34}), "input_boolean.parent_mode": ("off", {}),
+    "weather.home": ("cloudy", {"temperature": 34, "temperature_unit": "°F", "wind_speed": 16.1, "wind_speed_unit": "km/h", "wind_bearing": 315}), "input_boolean.parent_mode": ("off", {}),
     "weather.day_night": ("cloudy", {"temperature": 34}), "input_boolean.parent_mode": ("off", {}),
     "person.alex": ("home", {}), "person.jo": ("not_home", {}),
     "input_text.parent_pin_entry": ("", {}), "input_select.bonus_kid": ("Sam", {"options": ["Sam", "Alex"]}),

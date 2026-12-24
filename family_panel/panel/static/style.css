@@ -180,6 +180,53 @@ html:has(#idle:not([hidden])) { overflow: hidden; }  /* no bright scroll bar in 
 #idle .keys [aria-checked="true"] { background: #a3522e; border-color: #a3522e; color: #000; }
 #idle .keys :disabled { opacity: .7; border-style: dashed; }
 
+/* 3D house */
+#stage { height: calc(100dvh - 230px); min-height: 340px; border-radius: 14px; overflow: hidden; background: var(--surface); }
+.house3d { position: relative; width: 100%; height: 100%; overflow: hidden; }
+.house3d canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+.house3d.editing canvas { cursor: crosshair; }
+.pins { position: absolute; inset: 0; pointer-events: none; }
+.roomname { position: absolute; left: 0; top: 0; white-space: nowrap; font-size: 14px; font-weight: 700; color: #2b332e; opacity: .8; }
+.spot { position: absolute; left: 0; top: 0; padding: 0; display: grid; justify-items: center; pointer-events: auto; }
+.spot .ball {
+  width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; font-size: 16px;
+  background: #22362e; color: #fff; border: 3px solid #fff; box-shadow: 0 2px 6px #0006;
+}
+.spot svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.spot.on .ball { background: var(--sticker); color: var(--sticker-ink); }
+.spot.gone .ball { background: #78827d; }
+.spot .tag { position: absolute; top: 100%; margin-top: 2px; padding: 1px 7px; border-radius: 6px; background: #22362ee6; color: #fff; font-size: 13px; font-weight: 700; white-space: nowrap; }
+.vent {
+  position: absolute; left: 0; top: 0; width: 32px; height: 32px; padding: 0; border-radius: 50%; display: grid; place-items: center; pointer-events: auto;
+  background: #fff; color: #56635c; border: 2px solid #56635c; box-shadow: 0 1px 4px #0005;
+}
+.vent::after { content: ""; position: absolute; inset: -6px; }
+.vent.outer { width: 40px; height: 40px; }
+.vent.on { background: #14608a; border-color: #fff; color: #fff; }
+.vent svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
+.airview { display: grid; gap: 20px; }
+.airbar { display: block; height: 8px; margin-top: 5px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.airbar i { display: block; height: 100%; border-radius: 4px; background: #2f8fc0; }
+.airbar.some i { background: #c99a1c; }
+.airbar.poor i { background: #cc5a45; }
+.compass { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.compass .btn { padding: 0; text-align: center; }
+@media (min-width: 1000px) { .airview { grid-template-columns: 1fr 320px; } .airview section { max-height: calc(100dvh - 230px); overflow-y: auto; } }
+.spot.supply .ball { background: #a3471c; }
+.spot.return .ball { background: #14608a; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.editing .spot { cursor: grab; touch-action: none; }
+.editing .spot .ball { border-style: dashed; }
+@media (max-width: 719px) {
+  #stage { height: calc(100dvh - 350px); }
+  .slim { gap: 6px; }
+  .slim .btn { padding: 0 11px; font-size: 15px; }
+  .spot .ball { width: 40px; height: 40px; }
+  .spot .tag { display: none; }
+  .vent { width: 26px; height: 26px; }
+  .vent.outer { width: 32px; height: 32px; }
+}
+
 /* doorbell */
 .doorcard { display: block; width: 100%; padding: 0; border-radius: 14px; overflow: hidden; background: var(--surface); }
 .doorcard img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; }
