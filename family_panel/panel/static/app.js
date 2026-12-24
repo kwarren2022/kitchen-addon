@@ -878,7 +878,7 @@ const VIEWS = {
       <div class="chips">${people().map((p) => `<button class="chip" data-do="person" data-name="${esc(p.name)}" aria-pressed="${!hidden.has(p.name)}">${dot(p.name)}${esc(p.name)}</button>`).join("")}${S.upkeep.jobs.length ? `<button class="chip" data-do="person" data-name="${UPKEEP}" aria-pressed="${!hidden.has(UPKEEP)}"><span class="dot" style="--c:${UPKEEP_COLOR}" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="${TABS.Upkeep}"/></svg></span>${UPKEEP}</button>` : ""}</div>
       <div class="cols calw"><div class="cal">${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((x) => `<span>${x}</span>`).join("")}${cells}</div>
       <section><h2>${longDay(day)}</h2>${jobsOn(day).map(jobRow).join("")}${data ? chosen.map(eventRow).join("") || (jobsOn(day).length ? "" : '<p class="muted">Nothing planned.</p>') : '<p class="muted">Loading…</p>'}
-        <div class="btns">${S.calendars.some((c) => c.features & 1) ? '<button class="btn go" data-do="add">Add event</button>' : ""}<button class="btn" data-do="jobadd" data-day="${day}">Add job</button></div></section></div>`;
+        <div class="btns">${S.calendars.some((c) => c.features & 1) ? '<button class="btn go" data-do="add">Add event</button><button class="btn" data-do="importpdf">Import PDF</button>' : ""}<button class="btn" data-do="jobadd" data-day="${day}">Add job</button></div></section></div>`;
   },
 
   Chores() {
@@ -1140,6 +1140,77 @@ function eventForm(e) {
   });
 }
 
+// ---- a calendar from a PDF: read it, check it, then add it
+let draft = null;  // {file, id, who, months, notes, pages, events: [{day, title, notes, start, end, lines, on}]}
+async function readPdf(file, month = "") {
+  const who = draft?.file === file ? draft.who : new Set();
+  open(`<h1>Import a PDF</h1><p role="status">Reading ${esc(file.name)}…</p>`);
+  try {
+    if (file.size > 25 * 1024 * 1024) throw new Error("That PDF is over 25 MB.");
+    const r = await fetch(`api/events/read-pdf?name=${encodeURIComponent(file.name)}${month ? `&month=${month}` : ""}`, { method: "POST", headers: { "Content-Type": "application/pdf" }, body: file });
+    const out = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(typeof out.detail === "string" ? out.detail : "I couldn't read that PDF.");
+    draft = { ...out, file, who, id: `pdf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, events: out.events.map((e) => ({ ...e, on: true })) };
+    if (sheet.open) draftSheet();
+  } catch (e) {
+    draft = { file, who, events: [], months: [] };
+    if (sheet.open) open(`<h1>Import a PDF</h1><p class="error">${esc(e instanceof TypeError ? "Can't reach Home Assistant. Check your connection." : e.message)}</p>
+      <label>Month in the PDF<input type="month" id="pdf-month" value="${month || S.today.slice(0, 7)}"></label>
+      <div class="btns"><button class="btn" data-do="close">Cancel</button><button class="btn" data-do="importpdf">Pick another PDF</button><button class="btn go" data-do="pdfagain">Try again</button></div>`);
+  }
+}
+const canAdd = () => S.calendars.filter((c) => c.features & 1);
+function draftSheet() {
+  const cals = canAdd(), d = draft;
+  const month = d.months.map((m) => fmt(m + "-01", { month: "long", year: "numeric" })).join(", ");
+  open(`<div class="draft"><h1>${month || "Import a PDF"}</h1><p>Found ${plural(d.events.length, "event")}. Check them before adding. Words inside pictures can't be read, so compare with the PDF.</p>
+    ${d.notes.map((n) => `<p class="warn">${esc(n)}</p>`).join("")}
+    <fieldset class="pick"><legend>Whose calendar</legend><div class="chips">${cals.map((c) => `<button type="button" class="chip" data-do="pdfwho" data-id="${esc(c.id)}" aria-pressed="${d.who.has(c.id)}">${dot(c.name)}${esc(cals.filter((x) => x.name === c.name).length > 1 ? c.id.split(".")[1].replace(/_/g, " ") : c.name)}</button>`).join("")}</div></fieldset>
+    <details><summary>See the PDF</summary>${d.pages.map((p, i) => `<img alt="Page ${i + 1} of the PDF" src="${p}">`).join("")}</details>
+    ${d.events.map((e, i) => `<div class="found"><input type="checkbox" data-i="${i}" ${e.on ? "checked" : ""} aria-label="Add ${esc(e.title)}, ${longDay(e.day)}">
+      <div class="grow"><small>${fmt(e.day, { weekday: "short", month: "short", day: "numeric" })}${e.last_day ? ` to ${fmt(e.last_day, { month: "short", day: "numeric" })}` : ""} · ${e.start ? clock(`${e.day}T${e.start}`) + (e.end ? ` to ${clock(`${e.day}T${e.end}`)}` : "") : "All day"}</small>
+      <textarea data-title="${i}" maxlength="200" rows="${Math.ceil(e.title.length / 24)}" aria-label="Name">${esc(e.title)}</textarea>${e.notes ? `<small>${esc(e.notes)}</small>` : ""}</div>
+      ${e.lines.length > 1 ? `<button class="btn" data-do="pdfsplit" data-i="${i}" aria-label="Split ${esc(e.title)} into ${e.lines.length} events">Split</button>` : ""}</div>`).join("")}
+    <p class="error" hidden></p>
+    <div class="btns foot"><button class="btn" data-do="close">Cancel</button><button class="btn go" data-do="pdfadd"></button></div></div>`);
+  countDraft();
+}
+function countDraft() {
+  const n = draft.events.filter((e) => e.on).length, b = $("[data-do=pdfadd]", sheet);
+  b.textContent = `Add ${plural(n, "event")}`; b.disabled = !n;
+}
+sheet.addEventListener("input", (e) => {
+  const t = e.target;
+  if (!t.closest?.(".draft")) return;
+  if (t.dataset.title) draft.events[+t.dataset.title].title = t.value.replace(/\s+/g, " ");
+  else if (t.dataset.i) { draft.events[+t.dataset.i].on = t.checked; countDraft(); }
+});
+async function addDraft() {
+  const d = draft, err = $(".error", sheet), chosen = d.events.filter((e) => e.on), who = [...d.who];
+  const say = (t) => { err.textContent = t; err.hidden = false; err.scrollIntoView({ block: "nearest" }); };
+  if (!who.length) return say("Pick whose calendar they go on.");
+  if (chosen.some((e) => !e.title.trim())) return say("One of the ticked events has no name.");
+  const names = [...new Set(who.map((id) => S.calendars.find((c) => c.id === id)?.name))].join(" and ");
+  let added = 0, skipped = 0;
+  for (const x of sheet.querySelectorAll("button, input, textarea")) x.disabled = true;
+  try {
+    for (let i = 0; i < chosen.length; i += 5) {
+      $("[data-do=pdfadd]", sheet).textContent = `Adding ${Math.min(i + 5, chosen.length)} of ${chosen.length}…`;
+      const out = await api("POST", "api/events/import", { id: d.id, calendars: who, events: chosen.slice(i, i + 5).map(({ day, last_day, title, notes, start, end }) => ({ day, last_day, title, notes, start, end })) });
+      added += out.added; skipped += out.skipped;
+    }
+  } catch (e) {
+    for (const x of sheet.querySelectorAll("button, input, textarea")) x.disabled = false;
+    countDraft();
+    return say(`${e.message} ${added ? `${plural(added, "event")} went on before that. ` : ""}Choose Add to carry on; nothing is added twice.`);
+  }
+  day = chosen[0].day; month = day.slice(0, 7);
+  open(`<h1>${added ? `Added ${plural(added, "event")}` : "Nothing new to add"}</h1><p>${added ? `They're on ${esc(names)}'s calendar.` : ""} ${skipped ? `${skipped} ${skipped === 1 ? "was" : "were"} already there.` : ""}</p>
+    <div class="btns">${added && who.every((id) => S.calendars.find((c) => c.id === id)?.features & 2) ? '<button class="btn danger" data-do="pdfundo">Undo</button>' : ""}<button class="btn go" data-do="close">Done</button></div>`, true);
+  refresh();
+}
+$("#pdf").addEventListener("change", (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) readPdf(f); });
+
 function eventSheet(e) {
   const can = (bit) => e.copies.every((c) => c.uid && (S.calendars.find((x) => x.id === c.calendar)?.features & bit));
   const repeats = e.copies.some((c) => c.repeats);
@@ -1283,6 +1354,26 @@ const ACT = {
     b.disabled = true;
     if (await attempt(() => api("POST", "api/rewards/redeem", { kid: d.kid, reward: +d.i }))) { toast("Reward added to the list to hand out"); refreshSoon(); }
     sheet.close();
+  },
+  importpdf: () => $("#pdf").click(),
+  pdfagain: () => readPdf(draft.file, $("#pdf-month", sheet).value),
+  pdfwho: (d, b) => { const on = !draft.who.delete(d.id); if (on) draft.who.add(d.id); b.setAttribute("aria-pressed", on); $(".error", sheet).hidden = true; },
+  pdfsplit: (d) => {
+    const e = draft.events[+d.i], top = sheet.scrollTop;
+    draft.events.splice(+d.i, 1, ...e.lines.map((line) => ({ ...e, title: line, notes: "", lines: [line] })));
+    const seen = $("details", sheet).open;
+    draftSheet();
+    $("details", sheet).open = seen; sheet.scrollTop = top;
+  },
+  pdfadd: () => addDraft(),
+  pdfundo: async (d, b) => {
+    b.disabled = true;
+    const out = await attempt(() => api("DELETE", `api/events/import/${draft.id}`));
+    b.disabled = false;
+    if (!out) return;
+    if (out.missed) toast(`Took off ${plural(out.removed, "event")}. ${out.missed} can't be found yet. Try Undo again in a minute.`);
+    else { sheet.close(); toast(`Took off ${plural(out.removed, "event")}`); }
+    refresh();
   },
   handed: async (d, b) => { b.disabled = true; if (await attempt(() => api("POST", "api/rewards/handed-out", { uid: d.uid }))) refreshSoon(); else b.disabled = false; },
   bonus: () => bonusSheet(),

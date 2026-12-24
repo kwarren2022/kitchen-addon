@@ -53,6 +53,15 @@ Events on Local Calendars can be added, changed and deleted from the panel. Repe
 deleted, but not changed. Google calendars still show, and can be added to if Home Assistant has write access.
 Local Calendars don't appear in the iPhone Calendar app; use the Family screen in the Home Assistant app instead.
 
+## Import a calendar from a PDF
+
+**Calendar → Import PDF** reads the events out of a PDF, such as the month a school sends home. It understands a month
+grid (a box for each day) and a plain list of dates. Check the list against the picture of the page, untick or reword
+what you like, pick whose calendar it goes on, and choose **Add**. **Undo** on the last screen takes them all back off.
+
+Events that are already on that calendar are skipped, so importing the same PDF twice adds nothing. Pictures in the PDF
+can't be read, and neither can a scan or a photo of a calendar. The PDF itself isn't kept.
+
 ## Photo slideshow
 
 On your phone, open **Family → House → Photos** and tap **Add photos**. Pick as many as you like, and keep the page

@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.9.0
+- Import a calendar from a PDF, such as the month a school sends home: Calendar > Import PDF. It reads the events and their dates, you check them and pick whose calendar they go on, and Undo takes them back off.
+
 ## 0.8.0
 - Plan view: see the house flat from straight above, on the 3D house, Airflow and Heating vents pages. Drag to move around. Marking devices or vents now starts in it.
 - Scroll to zoom in on the spot under the mouse, or pinch on a touch screen.

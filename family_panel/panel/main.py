@@ -15,20 +15,20 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field, model_validator
 
-from . import settings
+from . import pdfcal, settings
 from .doorbell import Camera, Doorbell
 from .ha import HAError, HomeAssistant
 from .house import SWITCHED, House, Kind, Model, kind_of
 from .photos import MAX_BYTES, MOST, NotAPhoto, Photos
 from .upkeep import MOST as MOST_JOBS, Upkeep, should_tell
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 STATIC_DIR = Path(__file__).parent / "static"
 INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
 CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
@@ -499,9 +499,8 @@ async def events(start: date, end: date):
     return {"events": merge_events(found), "problems": list(dict.fromkeys(problems))}
 
 
-class EventIn(BaseModel):
+class EventWhat(BaseModel):
     title: str = Field(min_length=1, max_length=200)
-    calendars: list[str] = Field(min_length=1, max_length=20)  # one per person it's for
     day: date
     last_day: date | None = None             # all-day events only; the last day it covers
     start: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")  # None = all day
@@ -533,6 +532,10 @@ class EventIn(BaseModel):
         if self.repeat:
             out["rrule"] = f"FREQ={self.repeat}"
         return out
+
+
+class EventIn(EventWhat):
+    calendars: list[str] = Field(min_length=1, max_length=20)  # one per person it's for
 
 
 class EventRef(BaseModel):
@@ -606,6 +609,106 @@ async def delete_event(body: EventDelete):
         await ha.command(msg)
     await hub.changed(everything=True)
     return {"ok": True}
+
+
+# ---- events from a PDF --------------------------------------------------------------
+
+@app.post("/api/events/read-pdf")
+async def read_pdf(request: Request, name: str = "", month: str | None = Query(default=None, pattern=r"^20\d\d-(0[1-9]|1[0-2])$")):
+    """Reads the PDF and hands back a draft. Nothing is kept, and nothing reaches a calendar until it's imported."""
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > pdfcal.MAX_PDF:
+            raise fail("That PDF is over 25 MB.", 413)
+    try:
+        return await asyncio.to_thread(pdfcal.read, bytes(data), name[:200], today(), month)
+    except pdfcal.CantRead as exc:
+        raise fail(str(exc), 422) from exc
+    except Exception as exc:
+        log.exception("Couldn't read a PDF")
+        raise fail("I couldn't read that PDF.", 422) from exc
+
+
+class Import(BaseModel):
+    id: str = Field(pattern=r"^[a-z0-9-]{8,40}$")  # one per PDF; the screen sends its events a few at a time
+    calendars: list[str] = Field(min_length=1, max_length=20)
+    events: list[EventWhat] = Field(min_length=1, max_length=20)
+
+
+_imports: dict[str, dict] = {}  # the last few, so they can be undone
+_importing = asyncio.Lock()
+
+
+async def on_calendar(cal: str, first: date, last: date) -> dict[tuple, list[str]]:
+    """What a calendar holds between two days: (title, start) -> uids."""
+    tz = ZoneInfo(ha.config.get("time_zone") or "UTC")
+    start, end = (datetime(d.year, d.month, d.day, tzinfo=tz) for d in (first, last + timedelta(days=1)))
+    out: dict[tuple, list[str]] = {}
+    for e in await ha.calendar_events(cal, start.isoformat(), end.isoformat()):
+        at = e["start"].get("date") or datetime.fromisoformat(e["start"]["dateTime"]).astimezone(tz).strftime("%Y-%m-%dT%H:%M")
+        out.setdefault(((e.get("summary") or "").strip().lower(), at), []).append(e.get("uid") or "")
+    return out
+
+
+def event_key(e: EventWhat) -> tuple:
+    return e.title.lower(), f"{e.day}T{e.start}" if e.start else e.day.isoformat()
+
+
+@app.post("/api/events/import")
+async def import_events(body: Import):
+    """Adds the checked events. One that's already there is skipped, so trying again after a hiccup is safe."""
+    wanted = list(dict.fromkeys(body.calendars))
+    for cal in wanted:
+        need(cal, CAN_CREATE, "adding")
+    first, last = min(e.day for e in body.events), max(e.day for e in body.events)
+    added = skipped = 0
+    async with _importing:
+        there = {cal: await on_calendar(cal, first, last) for cal in wanted}
+        batch = _imports.setdefault(body.id, {"new": {}})
+        for old in list(_imports)[:-5]:
+            del _imports[old]
+        try:
+            for e in body.events:
+                for cal in wanted:
+                    key = event_key(e)
+                    if key in there[cal]:
+                        skipped += 1
+                        continue
+                    await ha.command({"type": "calendar/event/create", "entity_id": cal, "event": e.for_ha()})
+                    there[cal][key] = []
+                    batch["new"].setdefault(cal, {})[key] = e.day
+                    added += 1
+        finally:
+            await hub.changed(everything=True)
+    return {"added": added, "skipped": skipped}
+
+
+@app.delete("/api/events/import/{batch}")
+async def undo_import(batch: str):
+    """Takes back what one import added. It only ever added titles that weren't there, so a match is ours."""
+    async with _importing:
+        if batch not in _imports:
+            raise fail("That import can't be undone any more. Delete its events one by one.", 404)
+        new = _imports[batch]["new"]
+        for cal in new:
+            need(cal, CAN_DELETE, "removing")
+        removed = 0
+        try:
+            for cal, keys in new.items():
+                there = await on_calendar(cal, min(keys.values()), max(keys.values()))
+                for key in list(keys):
+                    for uid in there.get(key, []):
+                        if uid:
+                            await ha.command({"type": "calendar/event/delete", "entity_id": cal, "uid": uid})
+                            removed += 1
+                            keys.pop(key, None)
+        finally:
+            await hub.changed(everything=True)
+        missed = sum(len(k) for k in new.values())
+        if not missed:
+            del _imports[batch]
+    return {"removed": removed, "missed": missed}
 
 
 # ---- chores and rewards -------------------------------------------------------------

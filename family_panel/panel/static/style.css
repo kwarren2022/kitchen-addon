@@ -356,3 +356,18 @@ input:not([type=checkbox]), select, textarea {
   .calw { grid-template-columns: 2fr 1fr; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* checking a calendar read from a PDF */
+.draft details { margin: 14px 0 6px; }
+.draft summary { font-weight: 700; min-height: 44px; display: flex; align-items: center; cursor: pointer; }
+.draft summary::before { content: "▸"; margin-right: 8px; }
+.draft [open] > summary::before { content: "▾"; }
+.draft details img { display: block; width: 100%; border-radius: 10px; margin-bottom: 8px; background: #fff; }
+.found { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.found > input { flex: none; width: 26px; height: 26px; accent-color: var(--sign); }
+.found small { display: block; }
+.found textarea { margin: 4px 0; resize: none; field-sizing: content; }
+.found .btn { flex: none; padding: 0 12px; }
+.found:has(> input:not(:checked)) .grow { opacity: .55; }
+.draft .foot { position: sticky; bottom: -22px; margin: 0 0 -22px; padding: 12px 0 22px; background: var(--paper); }
+.draft .foot .btn:disabled { opacity: .5; }

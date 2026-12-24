@@ -139,6 +139,29 @@ def test_add_change_and_delete_events(env):
     assert find(env, "Recital") is None  # nothing half added
 
 
+def test_import_a_pdf(env):
+    from make_pdf import month, pdf
+    m = (T.replace(day=1) + timedelta(40)).replace(day=1)
+    data = pdf([month(m.year, m.month, {5: ["Hat Day"], 6: ["9:30 AM Library"], 7: ["Gym"]})])
+    r = env.post("/api/events/read-pdf", params={"name": "x.pdf"}, content=data).raise_for_status().json()
+    assert [e["title"] for e in r["events"]] == ["Hat Day", "Library", "Gym"] and events(env, 90)["events"] == events(env, 90)["events"]
+    assert env.post("/api/events/read-pdf", content=b"nope").status_code == 422
+    assert env.post("/api/events/read-pdf?month=soon", content=data).status_code == 422
+    keep = [{k: e[k] for k in ("title", "day", "last_day", "start", "end", "notes")} for e in r["events"]]
+    env.post("/api/events", json={**keep[2], "calendars": ["calendar.sam"]}).raise_for_status()  # Sam already has this one
+    before = events(env, 90)["events"]
+    body = {"id": "pdf-test-0001", "calendars": ["calendar.sam", "calendar.alex"], "events": keep}
+    assert env.post("/api/events/import", json={**body, "calendars": ["calendar.sam", "calendar.gone"]}).status_code == 400
+    assert events(env, 90)["events"] == before
+    assert env.post("/api/events/import", json=body).raise_for_status().json() == {"added": 5, "skipped": 1}
+    assert env.post("/api/events/import", json=body).json() == {"added": 0, "skipped": 6}
+    e = find(env, "Library", 90)
+    assert e["people"] == ["Sam", "Alex"] and e["start"][:16] == f"{m.replace(day=6)}T09:30"
+    assert env.delete("/api/events/import/pdf-test-0001").json() == {"removed": 5, "missed": 0}
+    assert events(env, 90)["events"] == before  # Sam's own one is still there
+    assert env.delete("/api/events/import/pdf-test-0001").status_code == 404
+
+
 def test_chores_and_grown_up_lock(env):
     bed, dishes = "/api/chores/input_boolean.chore_sam_bed", "/api/chores/input_boolean.chore_sam_dishwasher"
     sam = lambda: env.get("/api/state").json()["kids"][0]  # noqa: E731
