@@ -209,9 +209,14 @@ html:has(#idle:not([hidden])) { overflow: hidden; }  /* no bright scroll bar in 
 .airbar i { display: block; height: 100%; border-radius: 4px; background: #2f8fc0; }
 .airbar.some i { background: #c99a1c; }
 .airbar.poor i { background: #cc5a45; }
+.feel { width: 14px; height: 14px; border-radius: 50%; background: #a8cf9f; flex: none; }
+.feel.cold { background: #6f9fdc; } .feel.cool { background: #a5c9ea; } .feel.warm { background: #ecc27a; } .feel.hot { background: #e08a78; }
+.btns.wrap { flex-wrap: wrap; }
 .compass { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .compass .btn { padding: 0; text-align: center; }
 @media (min-width: 1000px) { .airview { grid-template-columns: 1fr 320px; } .airview section { max-height: calc(100dvh - 230px); overflow-y: auto; } }
+@media (min-width: 720px) { .airview.lower #stage { height: calc(100dvh - 300px); } }
+@media (min-width: 1000px) { .airview.lower section { max-height: calc(100dvh - 300px); } }
 .spot.supply .ball { background: #a3471c; }
 .spot.return .ball { background: #14608a; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }

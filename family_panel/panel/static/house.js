@@ -28,7 +28,8 @@ function shapeOf(s) {
   return shape;
 }
 
-const AIR = { good: "#7fc6e6", some: "#ecd07e", poor: "#e08a78", right: "#7fc6e6", high: "#ecd07e", low: "#e08a78", none: "#b5b0a4" };
+const AIR = { good: "#7fc6e6", some: "#ecd07e", poor: "#e08a78", right: "#7fc6e6", high: "#ecd07e", low: "#e08a78", none: "#b5b0a4",
+  cold: "#6f9fdc", cool: "#a5c9ea", even: "#a8cf9f", warm: "#ecc27a", hot: "#e08a78" };
 const STREAKS = 900, OUTSIDE = 160;
 
 // on: { mark(id), room(ids), place(x, y), move(id, x, y), vent(id), space(room) }. The plan is in inches with z up; the screen has y up.
@@ -41,7 +42,7 @@ export function createHouse(on) {
   const scene = new T.Scene(), camera = new T.PerspectiveCamera(28, 1, 1, 1000), plan = new T.Group();
   const controls = new T.OrbitControls(camera, canvas), ray = new T.Raycaster();
   controls.enableDamping = false; controls.maxPolarAngle = 0.95; controls.minDistance = 12; controls.maxDistance = 300;
-  controls.screenSpacePanning = false;
+  controls.screenSpacePanning = false; controls.zoomToCursor = true;
   plan.rotation.x = -Math.PI / 2; plan.scale.setScalar(1 / 12);
   const ground = new T.Mesh(new T.PlaneGeometry(20000, 20000), new T.MeshLambertMaterial());
   ground.position.z = -3;
@@ -55,7 +56,7 @@ export function createHouse(on) {
     return new T.CanvasTexture(c);
   })();
 
-  let model = null, floor = null, marks = [], editing = false, tall = false, dark = null, rooms = [], glows = [], pins = new Map(), names = [], wanted = 0, drag = null;
+  let model = null, floor = null, marks = [], editing = false, tall = false, level = false, dark = null, rooms = [], glows = [], pins = new Map(), names = [], wanted = 0, drag = null;
 
   // ---- airflow: streaks that drift the way the air would
   const still = matchMedia("(prefers-reduced-motion: reduce)");
@@ -186,8 +187,23 @@ export function createHouse(on) {
     const side = camera.aspect < 0.95 && wide > deep, [across, away] = side ? [deep, wide] : [wide, deep];  // a tall phone sees a wide house from its end
     const half = Math.tan(camera.fov * Math.PI / 360), far = Math.max(across / 2 / (half * camera.aspect), away / 2 / half * 0.85) * 1.12 + away * 0.3;
     controls.target.set(0, 0, 0);
+    if (level) {  // straight down, from so far away that the walls don't lean: a floor plan
+      const up = Math.max(across / 2 / (half * camera.aspect), away / 2 / half) * 1.1, middle = new T.Vector3((Math.max(...xs) + Math.min(...xs)) / 2, (Math.max(...ys) + Math.min(...ys)) / 2, 0);
+      plan.updateWorldMatrix(true, false); controls.target.copy(plan.localToWorld(middle));
+      controls.minDistance = 4 / half; controls.maxDistance = up * 1.6;
+      camera.position.copy(controls.target).add(new T.Vector3(side ? up * 5e-4 : 0, up, side ? 0 : up * 5e-4));
+      controls.update(); return draw();
+    }
     camera.position.set(side ? far * 0.45 : 0, far * (side ? 0.89 : 0.83), side ? 0 : far * 0.56);
     controls.update(); draw();
+  }
+
+  // In plan view one finger or the mouse slides the plan; in 3D it turns the house.
+  function setLevel(on) {
+    level = on;
+    camera.fov = on ? 3 : 28; camera.near = on ? 50 : 1; camera.far = on ? 20000 : 1000; camera.updateProjectionMatrix();
+    controls.minDistance = 12; controls.maxDistance = on ? Infinity : 300; controls.maxPolarAngle = on ? 0.001 : 0.95; controls.enableRotate = !on;
+    controls.mouseButtons.LEFT = on ? 2 : 0; controls.touches.ONE = on ? 1 : 0; controls.touches.TWO = on ? 2 : 3;
   }
 
   function clear() {
@@ -202,7 +218,7 @@ export function createHouse(on) {
   function build() {
     clear();
     const top = tall ? floor.height : Math.min(LOW, floor.height), flat = (color, more) => new T.MeshLambertMaterial({ color, ...more });
-    const wall = dark ? "#dfe6e0" : "#f6f2ea", glass = () => flat("#8fc4dd", { transparent: true, opacity: 0.45 });
+    const wall = dark ? "#dfe6e0" : level ? "#47534d" : "#f6f2ea", glass = () => flat("#8fc4dd", level ? {} : { transparent: true, opacity: 0.45 });
     scene.background = new T.Color(dark ? "#0f1f19" : "#e4ebe2");
     ground.material.color.set(dark ? "#1b3329" : "#c9d8c2");
     const all = model.floors.flatMap((f) => f.walls.flatMap((q) => q.outer)), xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
@@ -226,9 +242,9 @@ export function createHouse(on) {
     for (const t of floor.things) block(t.box, 0, t.height, flat(t.kind === "sofa" ? "#8c98a6" : "#eef1f2"));
     layer.querySelectorAll(".roomname").forEach((n) => n.remove());
     names = floor.rooms.filter((r) => r.name).map((r) => {
-      const el = document.createElement("span"); el.className = "roomname"; el.textContent = r.name; layer.prepend(el);
+      const el = document.createElement("span"); el.className = "roomname"; el.textContent = el.dataset.name = r.name; layer.prepend(el);
       const x = r.outer.map((p) => p[0]);
-      return { el, at: r.label, wide: Math.max(...x) - Math.min(...x) };
+      return { el, room: floor.rooms.indexOf(r), at: r.label, wide: Math.max(...x) - Math.min(...x) };
     });
   }
 
@@ -237,6 +253,7 @@ export function createHouse(on) {
     for (const g of glows) { plan.remove(g); g.geometry.dispose(); g.material.dispose(); }
     glows = [];
     if (!floor) return;
+    for (const n of names) { const tag = air?.tags?.get(n.room); n.el.textContent = n.el.dataset.name + (tag ? ` ${tag}` : ""); }
     if (air) {
       for (const [i, r] of rooms.entries()) {
         const a = air.rooms.find((q) => q.room === i);
@@ -311,6 +328,7 @@ export function createHouse(on) {
     const room = rooms.find((r) => holds(r, at));
     if (room) on.room(marks.filter((m) => m.floor === floor.id && m.kind === "light" && m.state != null && holds(room, [m.x, m.y])), room.name);
   });
+  layer.addEventListener("wheel", (e) => { e.preventDefault(); canvas.dispatchEvent(new WheelEvent("wheel", e)); }, { passive: false });  // zoom with the mouse over a marker too
   layer.addEventListener("pointerdown", (e) => {
     const el = e.target.closest(".spot");
     if (!el || !editing) return;
@@ -335,10 +353,11 @@ export function createHouse(on) {
 
   return {
     host, home,
-    show(next) {  // { model, floor, marks, editing, tall, air }
+    show(next) {  // { model, floor, marks, editing, tall, level, air }
       const isDark = matchMedia("(prefers-color-scheme: dark)").matches, was = floor;
-      const rebuild = next.model !== model || next.floor !== floor?.id || next.tall !== tall || isDark !== dark;
+      const rebuild = next.model !== model || next.floor !== floor?.id || next.tall !== tall || Boolean(next.level) !== level || isDark !== dark, turned = Boolean(next.level) !== level;
       ({ model, editing, tall } = next); dark = isDark;
+      if (turned) setLevel(Boolean(next.level));
       if (!drag) marks = next.marks.map((m) => ({ ...m }));
       floor = model.floors.find((f) => f.id === next.floor) || model.floors[0];
       host.classList.toggle("editing", editing);
@@ -346,7 +365,8 @@ export function createHouse(on) {
       if (rebuild || next.air !== shown) { shown = next.air; setAir(shown); }
       light();
       drawPins();
-      if (!was) { resize(); home(); }
+      if (!was) resize();
+      if (!was || turned || level && was.id !== floor.id) home();
     },
   };
 }

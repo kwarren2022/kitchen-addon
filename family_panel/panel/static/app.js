@@ -428,13 +428,13 @@ async function renewTile(id) {
 }
 
 // ---- 3D house -------------------------------------------------------------------
-const plan = { model: null, rev: 0, floor: "", tall: false, editing: false, placing: null, airflow: false, venting: false, view: null, busy: false, error: "" };
+const plan = { model: null, rev: 0, floor: "", tall: false, editing: false, placing: null, airflow: false, venting: false, level: false, before: false, view: null, busy: false, error: "" };
 async function drawPlan() {
   if (!S.house.rev || plan.busy || plan.error) return;
   if (!plan.view || plan.rev !== S.house.rev) {
     plan.busy = true;
     try {
-      const rev = S.house.rev, code = Promise.all([import(`./house.js${VERSION_TAG}`), import(`./air.js${VERSION_TAG}`), import(`./vents.js${VERSION_TAG}`)]), model = await api("GET", `api/house?v=${rev}`), [{ createHouse }, flow, vents] = await code, tools = { ...flow, ...vents };
+      const rev = S.house.rev, code = Promise.all([import(`./house.js${VERSION_TAG}`), import(`./air.js${VERSION_TAG}`), import(`./vents.js${VERSION_TAG}`), import(`./warmth.js${VERSION_TAG}`)]), model = await api("GET", `api/house?v=${rev}`), [{ createHouse }, ...parts] = await code, tools = Object.assign({}, ...parts);
       plan.view ||= createHouse({ mark: tapMark, room: tapRoom, place: placeMark, move: (id, x, y) => saveMark(id, { x, y }), vent: turnVent, space: (i) => plan.venting ? ventRoomSheet(`${plan.floor}:${i}`) : spaceSheet(i) });
       Object.assign(plan, { model, rev, tools }); air.floor = null; duct.key = "";
       if (!model.floors.some((f) => f.id === plan.floor)) plan.floor = model.floors[0].id;
@@ -447,57 +447,97 @@ async function drawPlan() {
   const stage = $("#stage");
   if (!stage) return;
   if (plan.view.host.parentNode !== stage) stage.replaceChildren(plan.view.host);
-  plan.view.show({ model: plan.model, floor: plan.floor, air: plan.airflow ? air.view : plan.venting ? duct.view : null, marks: plan.venting ? duct.marks : S.house.marks, editing: plan.editing, tall: plan.tall });
+  plan.view.show({ model: plan.model, floor: plan.floor, air: plan.airflow ? air.view : plan.venting ? duct.view : null, marks: plan.venting ? duct.marks : S.house.marks, editing: plan.editing, tall: plan.tall && !plan.level, level: plan.level });
 }
+const levelKey = () => `<button class="btn" data-do="planlevel" aria-pressed="${plan.level}">Plan view</button>`;
 
 // Airflow: a what-if on this screen only. Nothing here touches the house.
 const WINDS = { Calm: 0, Light: 4, Moderate: 9, Breezy: 15, Strong: 25 };
 const COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"], LONG = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"];
 const heading = (deg) => Math.round(deg / 45) % 8;
-const air = { floor: null, plan: null, open: new Set(), fans: new Set(), wind: null, key: "", view: null };
+const air = { floor: null, plan: null, open: new Set(), fans: new Set(), wind: null, outside: null, system: null, warm: false, key: "", view: null };
 function airNow() {
   const floor = plan.model.floors.find((f) => f.openings.length) || plan.model.floors[0];
   if (air.floor !== floor) {
     air.floor = floor; air.plan = plan.tools.survey(floor); air.fans.clear(); air.key = "";
-    air.open = new Set(air.plan.links.filter((l) => l.kind === "open" || l.kind === "window").map((l) => l.id));
+    air.open = new Set(air.plan.links.filter((l) => l.kind === "open").map((l) => l.id));
   }
   const live = S.weather?.wind, wind = air.wind || (live ? { mph: live.mph, from: live.from } : { mph: 9, from: 270 });
-  const t = S.weather?.temp, inside = S.climate?.current ?? (S.weather?.celsius ? 21 : 70), warmth = t == null ? 3 : (inside - t) / (S.weather.celsius ? 1 : 1.8);
-  const set = { open: air.open, fans: air.fans, wind: wind.mph, from: wind.from, front: S.house.front ?? 180, warmth: Math.round(warmth) };
-  const key = JSON.stringify({ ...set, open: [...air.open], fans: [...air.fans] });
+  const c = S.climate, isC = S.weather?.celsius, C = (n) => isC ? n : (n - 32) / 1.8, target = c?.target ?? c?.current ?? (isC ? 20 : 68), inside = c?.current ?? target;
+  const outside = air.outside ?? S.weather?.temp ?? (isC ? 7 : 45), windows = S.house.windows, front = S.house.front ?? 180, tons = S.house.vents.tons;
+  const mode = air.system ?? (c?.mode === "off" ? "off" : c?.mode === "heat" || c?.mode === "cool" ? c.mode : outside > target ? "cool" : "heat");
+  const key = JSON.stringify([[...air.open], [...air.fans], wind, outside, target, inside, mode, windows, front, tons]);
   if (key !== air.key) {
-    const out = plan.tools.solve(air.plan, set);
-    air.key = key; air.result = out;
-    air.view = { ...out, rooms: out.rooms.map((r) => ({ ...r, grade: plan.tools.grade(r.minutes) })), flow: plan.tools.field(air.plan, out) };
+    const parts = plan.tools.shell(plan.model, front).filter((p) => p.floor === floor.id), glass = (name) => plan.tools.windowsIn(windows, floor.id, name);
+    const leak = (l) => l.kind === "window" || l.kind === "glass" ? glass(floor.rooms[l.rooms.find((r) => r >= 0)].name).leak : undefined;
+    // The same house in any other wind, for comparing.
+    air.at = (w) => {
+      const out = plan.tools.solve(air.plan, { open: air.open, fans: air.fans, wind: w.mph, from: w.from, front, warmth: Math.round(C(inside) - C(outside)), leak });
+      const warm = plan.tools.temperatures(out, parts, glass, { out: C(outside), inside: C(inside), target: C(target), mode, tons, solveLinear: plan.tools.solveLinear });
+      return { out, btu: warm.btu, short: warm.short, temps: new Map([...warm.rooms].map(([i, t]) => [i, isC ? t : t * 1.8 + 32])) };
+    };
+    const { out, ...warm } = air.at(wind);
+    air.key = key; air.result = out; air.now = { ...warm, calm: wind.mph ? air.at({ ...wind, mph: 0 }).btu : warm.btu }; air.view = null; air.flow = plan.tools.field(air.plan, out);
   }
-  return { wind, live: !air.wind && Boolean(live), rooms: air.view.rooms, intake: air.result.intake };
+  const look = `${air.key}${air.warm}`;
+  if (!air.view || air.look !== look) {
+    const step = isC ? 1 / 1.8 : 1, feel = (d) => d < -4 * step ? "cold" : d < -1.5 * step ? "cool" : d <= 1.5 * step ? "even" : d <= 4 * step ? "warm" : "hot";
+    const rooms = air.result.rooms.map((r) => { const temp = air.now.temps.get(r.room); return { ...r, temp, age: plan.tools.grade(r.minutes), grade: air.warm ? feel(temp - target) : plan.tools.grade(r.minutes) }; });
+    air.look = look; air.view = { ...air.result, rooms, flow: air.flow, tags: air.warm ? new Map(rooms.map((r) => [r.room, `${Math.round(r.temp)}°`])) : null };
+  }
+  return { wind, outside, target, mode, live: !air.wind && Boolean(live) && air.outside == null, rooms: air.view.rooms, intake: air.result.intake, ...air.now };
 }
 const GRADES = { good: "Fresh", some: "Slow", poor: "Stale" };
 const newAir = (m) => m > 1440 ? "Almost no new air" : m > 90 ? `New air in about ${Math.round(m / 60)} hours` : `New air in about ${plural(Math.max(1, Math.round(m)), "minute")}`;
+const FEELS = { cold: "Cold", cool: "Cooler", even: "Even", warm: "Warmer", hot: "Hot" }, RUNNING = { heat: "Heating on", cool: "Cooling on", off: "System off" };
+const PANES = { single: "Single pane", double: "Double pane", lowe: "Double, low-E", triple: "Triple pane" }, SEALS = { tight: "Tight", average: "Average", drafty: "Drafty" };
 function airPage(back) {
-  const { wind, live, rooms, intake } = airNow(), count = (g) => rooms.filter((r) => r.grade === g && !/garage/i.test(r.name)).length, poor = count("poor"), slow = count("some");
+  const { wind, live, rooms, intake, outside, target, mode, btu, calm, short, temps } = airNow(), count = (g) => rooms.filter((r) => r.age === g && !/garage/i.test(r.name)).length, poor = count("poor"), slow = count("some");
   plan.floor = air.floor.id;
-  const list = [...rooms].sort((a, b) => b.minutes - a.minutes).map((r) => `<button class="row" data-do="airroom" data-i="${r.room}"><span class="grow"><b>${esc(r.name)}</b><small>${newAir(r.minutes)}${r.fan ? " · fan on" : ""}</small>
-    <span class="airbar ${r.grade}"><i style="width:${Math.round(100 * Math.max(0.04, Math.min(1, 1 - Math.log10(Math.max(1, r.minutes)) / 3.2)))}%"></i></span></span><b>${GRADES[r.grade]}</b></button>`).join("");
+  const sensors = roomTemps(), k = (n) => `${(Math.round(n / 500) * 500).toLocaleString("en-US")} BTU an hour`, blame = btu - calm;
+  const list = [...rooms].sort(air.warm ? (a, b) => a.temp - b.temp : (a, b) => b.minutes - a.minutes).map((r) => {
+    const real = sensors.get(`${air.floor.id}:${r.room}`), t = S.weather?.celsius ? (real - 32) / 1.8 : real;
+    return air.warm ? `<button class="row" data-do="airroom" data-i="${r.room}"><span class="grow"><b>${esc(r.name)}</b><small>${/garage/i.test(r.name) ? "Not heated" : FEELS[r.grade]}${real == null ? "" : ` · sensor reads ${Math.round(t)}°`}</small></span><i class="feel ${r.grade}"></i><b>${Math.round(r.temp)}°</b></button>`
+      : `<button class="row" data-do="airroom" data-i="${r.room}"><span class="grow"><b>${esc(r.name)}</b><small>${newAir(r.minutes)}${r.fan ? " · fan on" : ""}</small>
+    <span class="airbar ${r.grade}"><i style="width:${Math.round(100 * Math.max(0.04, Math.min(1, 1 - Math.log10(Math.max(1, r.minutes)) / 3.2)))}%"></i></span></span><b>${GRADES[r.grade]}</b></button>`;
+  }).join("");
+  const says = !air.warm ? `${poor ? `${plural(poor, "room")} with stale air.` : slow ? `Air is slow to change in ${plural(slow, "room")}.` : "Every living space gets fresh air."} About ${Math.round(intake / 10) * 10} cubic feet of outside air comes in each minute.`
+    : mode === "off" ? "Where each room would be in about 3 hours with the system off." : `Where each room would settle with the thermostat at ${Math.round(target)}°. ${short ? `The system couldn't keep up${air.result.ways.some((w) => w.outside && w.open) ? " with these open" : ""}.` : `That takes about ${k(btu)}${blame > 500 ? `, ${k(blame).replace(" BTU an hour", "")} of it because of the wind` : ""}.`}`;
   return `<header><h1>Airflow</h1><button class="btn" data-do="airflow">‹ 3D house</button></header>
-    <div class="btns tools slim"><button class="btn" data-do="airall" data-on="1">Open windows</button><button class="btn" data-do="airall">Close windows</button><button class="btn" data-do="airwind">${wind.mph ? `Wind ${COMPASS[heading(wind.from)]} ${wind.mph} mph` : "No wind"}${live ? " (now)" : ""}</button><button class="btn" data-do="planhome">Reset view</button></div>
-    <p class="muted" role="status">${S.house.front == null ? "First, tap Wind and set which way your front door faces. " : ""}${poor ? `${plural(poor, "room")} with stale air.` : slow ? `Air is slow to change in ${plural(slow, "room")}.` : "Every living space gets fresh air."} About ${Math.round(intake / 10) * 10} cubic feet of outside air comes in each minute.</p>
-    <div class="airview"><div id="stage"></div><section><h2>Room by room</h2>${list}<p class="muted">Tap a window or door in the picture to open or close it here. It's an estimate to compare choices, not a measurement, and it leaves out your heating and cooling, which has its own page.</p></section></div>`;
+    <div class="btns tools slim"><button class="btn" data-do="airwarm" aria-pressed="${!air.warm}">Fresh air</button><button class="btn" data-do="airwarm" data-on="1" aria-pressed="${air.warm}">Temperatures</button>
+    <button class="btn" data-do="airwind">${wind.mph ? `Wind ${COMPASS[heading(wind.from)]} ${wind.mph} mph` : "No wind"}, ${Math.round(outside)}°${live ? " (now)" : ""}</button>${air.warm ? `<button class="btn" data-do="airsystem">${RUNNING[mode]}</button>` : ""}
+    <button class="btn" data-do="airglass">Window quality</button>${air.result.ways.some((w) => w.kind === "window" && w.open) ? '<button class="btn" data-do="airall">Close windows</button>' : '<button class="btn" data-do="airall" data-on="1">Open windows</button>'}${levelKey()}<button class="btn" data-do="planhome">Reset view</button></div>
+    <p class="muted" role="status">${S.house.front == null ? "First, tap Wind and set which way your front door faces. " : ""}${says}${S.house.windows.glass ? "" : " Tap Window quality to say what kind of windows you have."}</p>
+    <div class="airview lower"><div id="stage"></div><section><h2>Room by room</h2>${list}<p class="muted">Tap a window or door in the picture to open or close it here. It's an estimate to compare choices, not a measurement. ${air.warm ? "It leaves out sunshine, and assumes your vents would keep the rooms even on a calm day." : "It leaves out your heating and cooling, which has its own page."}</p></section></div>`;
+}
+function glassSheet(room) {  // room: "floor:name", or nothing for the whole house
+  const w = S.house.windows, own = room && w.rooms[room], at = own || (room ? {} : w), usual = { glass: w.glass || "double", seal: w.seal || "average" };
+  const some = Object.keys(w.rooms).filter((r) => r !== room).map((r) => r.slice(r.indexOf(":") + 1));
+  const pick = (name, list, now) => `<div class="btns wrap">${Object.entries(list).map(([v, l]) => `<button class="btn" data-do="glassset" data-room="${esc(room || "")}" data-${name}="${v}" aria-pressed="${now === v}">${l}</button>`).join("")}</div>`;
+  open(`<h1>${room ? `Windows in ${esc(room.slice(room.indexOf(":") + 1))}` : "Window quality"}</h1><p>${room ? own ? "This room has its own setting." : `Same as the rest of the house: ${PANES[usual.glass].toLowerCase()}, ${SEALS[usual.seal].toLowerCase()}.` : `For the whole house.${w.glass ? "" : " Until you choose, the estimate uses double pane, average."}`}</p>
+    <h3>Glass</h3>${pick("glass", PANES, at.glass)}<h3>How well they seal</h3>${pick("seal", SEALS, at.seal)}
+    <p class="muted">${room ? "" : `${some.length ? `Different in ${esc(some.join(", "))}. ` : "If one room's windows are different, tap the room and choose there. "}`}Low-E is a nearly invisible coating, common on newer windows. Drafty means you can feel air or see a curtain move on a windy day. Needs the grown-up PIN.</p>
+    ${own ? `<div class="btns"><button class="btn" data-do="glassset" data-room="${esc(room)}">Same as the house</button></div>` : ""}<div class="btns"><button class="btn go" data-do="close">Done</button></div>`);
 }
 function turnVent(id) { air.open.has(id) ? air.open.delete(id) : air.open.add(id); draw(); }
 function spaceSheet(i) {
   const r = airNow().rooms.find((q) => q.room === i);
   if (!r) return;
   const ways = air.result.ways.filter((w) => w.id != null && w.rooms.includes(i));
-  open(`<h1>${esc(r.name)}</h1><p>${newAir(r.minutes)}. ${GRADES[r.grade]}.</p>${ways.map((w) => `<button class="row ${w.open ? "on" : ""}" role="switch" aria-checked="${w.open}" data-do="airvent" data-id="${w.id}" data-i="${i}"><b class="grow">${esc(w.name)}</b><span class="sw"></span></button>`).join("")}
+  const { wind, mode } = airNow(), all = wind.mph ? COMPASS.map((_, n) => [air.at({ mph: wind.mph, from: n * 45 }).temps.get(i), n]).sort((a, b) => a[0] - b[0]) : [], [low, high] = [all[0], all.at(-1)];
+  const winds = !all.length ? "" : high[0] - low[0] < 1.5 ? `At ${wind.mph} mph, the wind's direction makes little difference here.`
+    : `At ${wind.mph} mph, this room is coolest with wind from the ${LONG[low[1]]} (${Math.round(low[0])}°) and warmest with wind from the ${LONG[high[1]]} (${Math.round(high[0])}°).`;
+  open(`<h1>${esc(r.name)}</h1><p>${newAir(r.minutes)}. ${GRADES[r.age]}.</p><p>${mode === "off" ? "In about 3 hours with the system off" : "Settles"} at about <b>${Math.round(r.temp)}°</b>. ${winds}</p>${ways.map((w) => `<button class="row ${w.open ? "on" : ""}" role="switch" aria-checked="${w.open}" data-do="airvent" data-id="${w.id}" data-i="${i}"><b class="grow">${esc(w.name)}</b><span class="sw"></span></button>`).join("")}
     <button class="row ${r.fan ? "on" : ""}" role="switch" aria-checked="${r.fan}" data-do="airfan" data-i="${i}"><span class="grow"><b>Try an exhaust fan</b><small>80 cubic feet a minute, blowing outside</small></span><span class="sw"></span></button>
+    ${ways.some((w) => w.kind === "window" || w.kind === "glass") ? `<button class="row" data-do="airglass" data-room="${esc(`${air.floor.id}:${r.name}`)}"><span class="grow"><b>Window quality</b><small>${S.house.windows.rooms[`${air.floor.id}:${r.name}`] ? "Set for this room" : "Same as the house"}</small></span><b>›</b></button>` : ""}
     <div class="btns"><button class="btn" data-do="close">Close</button></div>`, true);
 }
 function windSheet() {
-  const { wind, live } = airNow(), front = S.house.front, dirs = (act, at) => `<div class="compass">${COMPASS.map((c, i) => `<button class="btn" data-do="${act}" data-n="${i * 45}" aria-label="${LONG[i]}" aria-pressed="${at === i}">${c}</button>`).join("")}</div>`;
-  open(`<h1>Wind</h1>${S.weather?.wind ? `<button class="btn" data-do="windnow" aria-pressed="${live}">Use the wind right now</button>` : ""}
+  const { wind, live, outside } = airNow(), front = S.house.front, dirs = (act, at) => `<div class="compass">${COMPASS.map((c, i) => `<button class="btn" data-do="${act}" data-n="${i * 45}" aria-label="${LONG[i]}" aria-pressed="${at === i}">${c}</button>`).join("")}</div>`;
+  open(`<h1>Wind and weather</h1>${S.weather?.wind ? `<button class="btn" data-do="windnow" aria-pressed="${live}">Use the weather right now</button>` : ""}
     <h3>Blowing from</h3>${dirs("windfrom", heading(wind.from))}
     <h3>Strength</h3><div class="btns">${Object.entries(WINDS).map(([n, mph]) => `<button class="btn" data-do="windmph" data-n="${mph}" aria-pressed="${wind.mph === mph}">${n}</button>`).join("")}</div>
+    <h3>Outside temperature</h3><div class="temp"><button class="btn square" data-do="airout" data-n="-5" aria-label="Colder">−</button><div class="grow"><strong>${Math.round(outside)}°</strong></div><button class="btn square" data-do="airout" data-n="5" aria-label="Warmer">+</button></div>
     <h3>Your front door faces</h3>${dirs("front", front == null ? -1 : heading(front))}<p class="muted">Set once for the whole house. Needs the grown-up PIN.</p>
     <div class="btns"><button class="btn go" data-do="close">Done</button></div>`);
 }
@@ -508,15 +548,18 @@ const duct = { key: "", view: null, marks: [], out: null, cooling: null };
 const PLACES = { floor: "In the floor", low: "Low on the wall", high: "High on the wall", ceiling: "In the ceiling" };
 const TURNS = { 100: "Open", 75: "¾ open", 50: "½ open", 25: "¼ open", 0: "Closed" };
 const cfm = (n) => `${Math.round(n / 5) * 5} CFM`;
-function ventNow() {
-  const v = S.house.vents, c = S.climate, cooling = duct.cooling ?? (c?.action === "cooling" || c?.mode === "cool"), celsius = S.weather?.celsius;
-  const f = (n, isC) => n == null || n === "" || !Number.isFinite(+n) ? null : isC ? +n * 1.8 + 32 : +n;
-  const temps = new Map(), put = (floor, i, t) => { if (i >= 0 && t != null) temps.set(`${floor.id}:${i}`, t); };
+const inF = (n, isC) => n == null || n === "" || !Number.isFinite(+n) ? null : isC ? +n * 1.8 + 32 : +n;
+function roomTemps() {  // what the sensors in each room read, in °F
+  const f = inF, temps = new Map(), put = (floor, i, t) => { if (i >= 0 && t != null) temps.set(`${floor.id}:${i}`, t); };
   for (const floor of plan.model.floors) {
     for (const t of S.temperatures) put(floor, floor.rooms.findIndex((r) => r.name.toLowerCase() === t.name.toLowerCase()), f(t.state, t.unit === "°C"));  // same name as a room
     for (const m of S.house.marks) if (m.kind === "temperature" && m.floor === floor.id) put(floor, plan.tools.roomAt(floor, m.x, m.y)?.room ?? -1, f(m.state, m.unit === "°C"));
   }
-  const set = { front: S.house.front ?? 180, cooling, target: f(c?.current, celsius) }, key = JSON.stringify([v, set, [...temps], plan.floor]);
+  return temps;
+}
+function ventNow() {
+  const v = S.house.vents, c = S.climate, cooling = duct.cooling ?? (c?.action === "cooling" || c?.mode === "cool"), temps = roomTemps();
+  const set = { front: S.house.front ?? 180, cooling, target: inF(c?.current, S.weather?.celsius), windows: S.house.windows }, key = JSON.stringify([v, set, [...temps], plan.floor]);
   if (key === duct.key) return duct.out;
   const out = plan.tools.balance(plan.model, v, set, temps), floor = plan.model.floors.find((x) => x.id === plan.floor), map = plan.tools.survey(floor);
   const here = out.vents.filter((x) => x.floor === floor.id && x.room), blown = here.filter((x) => x.type === "supply"), back = here.filter((x) => x.type === "return");
@@ -536,9 +579,9 @@ const SHARES = { low: "Too little", right: "About right", high: "Extra", none: "
 function ventPage() {
   const out = ventNow(), floors = plan.model.floors, turn = out.dampers.filter((d) => d.try !== d.open), cooling = duct.cooling ?? (S.climate?.action === "cooling" || S.climate?.mode === "cool");
   const levels = floors.length > 1 ? floors.map((f) => `<button class="btn" data-do="planfloor" data-id="${esc(f.id)}" aria-pressed="${f.id === plan.floor}">${esc(f.name)}</button>`).join("") : "";
-  const bar = plan.editing ? `${levels}<button class="btn go" data-do="ventadd" data-type="supply" aria-pressed="${plan.placing === "supply"}">Add supply</button><button class="btn go" data-do="ventadd" data-type="return" aria-pressed="${plan.placing === "return"}">Add return</button><button class="btn" data-do="planedit">Done</button>`
-    : `${levels}<button class="btn" data-do="ventseason">${cooling ? "Cooling" : "Heating"}</button><button class="btn" data-do="ventsystem">${S.house.vents.tons} ton system</button><button class="btn" data-do="planhome">Reset view</button><button class="btn" data-do="planedit">Mark vents</button>`;
-  const hint = plan.editing ? plan.placing ? `Now tap where the ${plan.placing} is.` : "Add a supply (blows air out) or a return (draws it back), then tap where it is. Drag one to move it, or tap it to change it."
+  const bar = plan.editing ? `${levels}<button class="btn go" data-do="ventadd" data-type="supply" aria-pressed="${plan.placing === "supply"}">Add supply</button><button class="btn go" data-do="ventadd" data-type="return" aria-pressed="${plan.placing === "return"}">Add return</button>${levelKey()}<button class="btn" data-do="planhome">Reset view</button><button class="btn" data-do="planedit">Done</button>`
+    : `${levels}<button class="btn" data-do="ventseason">${cooling ? "Cooling" : "Heating"}</button><button class="btn" data-do="ventsystem">${S.house.vents.tons} ton system</button>${levelKey()}<button class="btn" data-do="planhome">Reset view</button><button class="btn" data-do="planedit">Mark vents</button>`;
+  const hint = plan.editing ? plan.placing ? `Now tap where the ${plan.placing} is.` : "Add a supply (blows air out) or a return (draws it back), then tap where it is. Scroll or pinch to zoom in first. Drag a vent to move it, or tap it to change it."
     : out.supplies ? `Sharing about ${cfm(out.total)} between ${plural(out.supplies, "supply", "supplies")}. ${out.measured === out.supplies ? "Based on your readings." : out.measured ? `${out.measured} of ${out.supplies} measured.` : "Estimated from grille and pipe sizes."}` : "Tap Mark vents to put your supplies and returns on the plan.";
   const list = out.rooms.filter((r) => r.supplies).sort((a, b) => a.flow / a.need - b.flow / b.need).map((r) => `<button class="row" data-do="ventroom" data-key="${esc(r.key)}"><span class="grow"><b>${esc(r.name)}</b><small>Gets ${cfm(r.flow)}, needs about ${cfm(r.need)}${r.temp == null ? "" : ` · ${Math.round(r.temp)}°`}</small>
     <span class="airbar ${{ low: "poor", high: "some" }[r.grade] || ""}"><i style="width:${Math.round(Math.min(100, r.flow / r.need * 50))}%"></i></span></span><b>${SHARES[r.grade]}</b></button>`).join("");
@@ -910,10 +953,10 @@ const VIEWS = {
     if (plan.airflow && plan.model) return airPage(back);
     if (plan.venting && plan.model) return ventPage();
     const levels = floors.length > 1 ? floors.map((f) => `<button class="btn" data-do="planfloor" data-id="${esc(f.id)}" aria-pressed="${f === here}">${esc(f.name)}</button>`).join("") : "";
-    const bar = !plan.editing ? `${levels}<button class="btn" data-do="planwalls" aria-pressed="${plan.tall}">Full walls</button><button class="btn" data-do="planhome">Reset view</button><button class="btn" data-do="airflow">Airflow</button><button class="btn" data-do="venting">Heating vents</button><button class="btn" data-do="planedit">Mark devices</button>`
-      : `${levels}<button class="btn go" data-do="planpick">${plan.placing ? "Pick another device" : "Pick a device"}</button><button class="btn" data-do="planfile">Replace plan</button><button class="btn" data-do="planedit">Done</button>`;
+    const bar = !plan.editing ? `${levels}${levelKey()}${plan.level ? "" : `<button class="btn" data-do="planwalls" aria-pressed="${plan.tall}">Full walls</button>`}<button class="btn" data-do="planhome">Reset view</button><button class="btn" data-do="airflow">Airflow</button><button class="btn" data-do="venting">Heating vents</button><button class="btn" data-do="planedit">Mark devices</button>`
+      : `${levels}<button class="btn go" data-do="planpick">${plan.placing ? "Pick another device" : "Pick a device"}</button><button class="btn" data-do="planfile">Replace plan</button>${levelKey()}<button class="btn" data-do="planhome">Reset view</button><button class="btn" data-do="planedit">Done</button>`;
     const hint = plan.editing ? plan.placing ? `Now tap where <b>${esc(plan.placing.name)}</b> is.` : "Pick a device, then tap where it is. Drag one to move it, or tap it to change or remove it."
-      : n ? "Tap a device, or a room to switch its lights. Drag to turn, pinch to zoom." : "Nothing is marked yet. Tap Mark devices to put your lights where they are.";
+      : n ? `Tap a device, or a room to switch its lights. ${plan.level ? "Drag to move around" : "Drag to turn"}, scroll or pinch to zoom.` : "Nothing is marked yet. Tap Mark devices to put your lights where they are.";
     return `<header><h1>3D house</h1>${back}</header><div class="btns tools slim">${bar}</div><p class="muted" role="status">${hint}</p><div id="stage"></div>`;
   },
 
@@ -1183,7 +1226,16 @@ const ACT = {
   airvent: (d) => { turnVent(+d.id); spaceSheet(+d.i); },
   airfan: (d) => { air.fans.has(+d.i) ? air.fans.delete(+d.i) : air.fans.add(+d.i); draw(); spaceSheet(+d.i); },
   airwind: windSheet,
-  windnow: () => { air.wind = null; draw(); windSheet(); },
+  airwarm: (d) => { air.warm = Boolean(d.on); draw(); },
+  airsystem: () => { const list = ["heat", "cool", "off"]; air.system = list[(list.indexOf(airNow().mode) + 1) % 3]; draw(); },
+  airout: (d) => { air.outside = Math.max(-40, Math.min(120, Math.round(airNow().outside / 5) * 5 + +d.n)); draw(); windSheet(); },
+  airglass: (d) => glassSheet(d.room),
+  glassset: (d) => asGrownUp(async () => {
+    const w = S.house.windows, was = d.room && w.rooms[d.room] || w, change = d.glass || d.seal ? { glass: d.glass || was.glass || "double", seal: d.seal || was.seal || "average" } : {};
+    await attempt(() => api("PUT", "api/house/windows", { room: d.room || null, ...change })); await refresh(false); glassSheet(d.room);
+  }),
+  planlevel: () => { plan.level = !plan.level; draw(); },
+  windnow: () => { air.wind = air.outside = null; draw(); windSheet(); },
   windfrom: (d) => setWind({ from: +d.n }),
   windmph: (d) => setWind({ mph: +d.n }),
   front: (d) => asGrownUp(async () => { if (await attempt(() => api("PUT", "api/house/front", { faces: +d.n }))) { await refresh(false); windSheet(); } }),
@@ -1192,8 +1244,8 @@ const ACT = {
   planwalls: () => { plan.tall = !plan.tall; draw(); },
   planhome: () => plan.view?.home(),
   planedit: () => {
-    if (plan.editing) { plan.editing = false; plan.placing = null; return draw(); }
-    asGrownUp(() => { if (sheet.open) sheet.close(); plan.editing = true; draw(); });
+    if (plan.editing) { plan.editing = false; plan.placing = null; plan.level = plan.before; return draw(); }
+    asGrownUp(() => { if (sheet.open) sheet.close(); plan.editing = true; plan.before = plan.level; plan.level = true; draw(); });  // marking is easiest on a flat plan
   },
   planpick: pickDevice,
   plandevice: (d) => { plan.placing = plan.devices[+d.i]; sheet.close(); draw(); },

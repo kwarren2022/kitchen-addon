@@ -90,6 +90,14 @@ class House:
                 self.vents_file.replace(self.vents_file.with_suffix(".bad"))
             except OSError:
                 pass
+        self.windows_file = folder / "house-windows.json"
+        self.windows: dict = {"glass": None, "seal": None, "rooms": {}}  # None until somebody says
+        try:
+            self.windows |= json.loads(self.windows_file.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError) as exc:
+            log.error("Couldn't read the kinds of window (%s). Set them again in Airflow.", exc)
         self.marks: list[dict] = []
         try:
             self.marks = json.loads(self.marks_file.read_text(encoding="utf-8"))
@@ -115,6 +123,15 @@ class House:
     def set_front(self, degrees: int) -> None:
         self._write(self.front_file, json.dumps(degrees))
         self.front = degrees
+
+    def set_windows(self, room: str | None, kind: dict | None) -> None:
+        """For the whole house, or for one room ("floor:name") that differs. None puts a room back to the house's kind."""
+        rooms = {k: v for k, v in self.windows["rooms"].items() if k != room}
+        if room:
+            self.windows["rooms"] = rooms | ({room: kind} if kind else {})
+        elif kind:
+            self.windows |= kind
+        self._write(self.windows_file, json.dumps(self.windows, indent=1))
 
     def save_vents(self) -> None:
         used = {v["damper"] for v in self.vents["vents"]}

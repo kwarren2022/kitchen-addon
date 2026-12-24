@@ -81,13 +81,14 @@ export function solveLinear(A, b) {
   return b;
 }
 
-// set: { open: Set of opening ids, fans: Set of room numbers, wind: mph, from: compass degrees, front: compass degrees, warmth: °C in minus out }
+// set: { open: Set of opening ids, fans: Set of room numbers, wind: mph, from: compass degrees, front: compass degrees, warmth: °C in minus out,
+//   leak: what gets by an opening when it is shut, in m² }
 export function solve(plan, set) {
   const { links, volume, counts, ratio } = plan, zones = counts.flatMap((c, i) => c ? [i] : []), at = new Map(zones.map((z, i) => [z, i])), n = zones.length;
   const U = set.wind * 0.44704 * SHELTER, turn = (set.from - set.front - 180) * Math.PI / 180;
   const toward = [-Math.sin(turn), -Math.cos(turn)];  // where the wind is going, on the plan
   const ways = links.map((l) => {
-    const open = l.kind === "gap" || set.open.has(l.id), area = open ? l.area : l.outside ? 0.005 : 0.012;  // cracks in an ordinary house, and the gap under a door
+    const open = l.kind === "gap" || set.open.has(l.id), area = open ? l.area : l.outside ? set.leak?.(l) ?? 0.005 : 0.012;  // cracks in an ordinary house, and the gap under a door
     let press = 0;
     if (l.outside) {
       const [x, y] = l.normal, angle = Math.acos(Math.max(-1, Math.min(1, -(x * toward[0] + y * toward[1]))));

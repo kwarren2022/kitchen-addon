@@ -28,7 +28,7 @@ from .house import SWITCHED, House, Kind, Model, kind_of
 from .photos import MAX_BYTES, MOST, NotAPhoto, Photos
 from .upkeep import MOST as MOST_JOBS, Upkeep, should_tell
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 STATIC_DIR = Path(__file__).parent / "static"
 INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
 CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
@@ -189,7 +189,7 @@ def fail(message: str, status: int = 400) -> HTTPException:
 @app.get("/", response_class=HTMLResponse)
 async def index():
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    stamp = max(int((STATIC_DIR / f).stat().st_mtime) for f in ("app.js", "air.js", "vents.js", "house.js", "style.css"))
+    stamp = max(int((STATIC_DIR / f).stat().st_mtime) for f in ("app.js", "air.js", "vents.js", "warmth.js", "house.js", "style.css"))
     return HTMLResponse(html.replace("__VERSION__", f"{VERSION}-{stamp}"), headers={"Cache-Control": "no-cache"})
 
 
@@ -318,7 +318,7 @@ def snapshot() -> dict:
                      "online": ha.state(c["entity"]) is not None} for c in opts["cameras"]],
         "doorbell": doorbell.out(ha), "kitchen_panel": KITCHEN_PANEL, "photos": {"count": len(photos.ids), "rev": photos.rev},
         "upkeep": upkeep.out(),
-        "house": {"rev": house.rev, "front": house.front, "vents": house.vents, "marks": [{**m, "state": ha.state(m["entity"]), "unit": ha.attr(m["entity"], "unit_of_measurement") or ""}
+        "house": {"rev": house.rev, "front": house.front, "vents": house.vents, "windows": house.windows, "marks": [{**m, "state": ha.state(m["entity"]), "unit": ha.attr(m["entity"], "unit_of_measurement") or ""}
                                               for m in house.marks]},
     }
 
@@ -939,6 +939,25 @@ async def set_front(body: Front):
     house.set_front(body.faces)
     await hub.changed()
     return {"ok": True}
+
+
+class WindowsIn(BaseModel):
+    room: str | None = Field(default=None, min_length=1, max_length=100)  # "floor:name", or the whole house
+    glass: Literal["single", "double", "lowe", "triple"] | None = None
+    seal: Literal["tight", "average", "drafty"] | None = None
+
+
+@app.put("/api/house/windows")
+async def set_windows(body: WindowsIn):
+    grown_up()
+    kind = {"glass": body.glass, "seal": body.seal} if body.glass and body.seal else None
+    if not kind and not body.room:
+        raise fail("Choose the glass and how well the windows seal.", 422)
+    if kind and body.room and body.room not in house.windows["rooms"] and len(house.windows["rooms"]) >= 200:
+        raise fail("Too many rooms have their own windows.", 409)
+    house.set_windows(body.room, kind)
+    await hub.changed()
+    return house.windows
 
 
 class VentIn(BaseModel):

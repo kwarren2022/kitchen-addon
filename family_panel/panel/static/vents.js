@@ -27,51 +27,71 @@ export function roomAt(floor, x, y) {
   return null;
 }
 
-// Heat a room loses (or gains) on a design day, in BTU an hour. Only the comparison between rooms matters.
-export function loads(model, front, cooling) {
+// Kinds of window: u is heat lost, BTU an hour per square foot per °F; sun is the share of the sun's heat let in.
+export const GLASS = { single: { u: 1, sun: 0.85 }, double: { u: 0.45, sun: 0.7 }, lowe: { u: 0.3, sun: 0.35 }, triple: { u: 0.2, sun: 0.28 } };
+export const SEAL = { tight: 0.002, average: 0.005, drafty: 0.01 };  // m² of cracks around a shut window
+export function windowsIn(windows, floor, name) {
+  const w = windows?.rooms?.[`${floor}:${name}`] || windows || {};
+  return { ...GLASS[w.glass || "double"], leak: SEAL[w.seal || "average"] };
+}
+
+// What each room is made of: feet of outside wall, glass, doors and what it sits beside. Closets are left out.
+export function shell(model, front) {
   const out = [];
   model.floors.forEach((floor, level) => {
-    const below = /basement/i.test(floor.name), top = level === 0;
-    const crawl = model.floors.flatMap((f) => f === floor ? [] : f.rooms.filter((r) => /crawl/i.test(r.name)));
+    const below = /basement/i.test(floor.name), crawl = model.floors.flatMap((f) => f === floor ? [] : f.rooms.filter((r) => /crawl/i.test(r.name)));
     floor.rooms.forEach((room, i) => {
-      if (!heated(room)) return;
+      if (!heated(room) && !/garage/i.test(room.name)) return;
       let wall = 0, garage = 0;
+      const beside = new Map();
       room.outer.forEach(([x1, y1], k) => {
         const [x2, y2] = room.outer[(k + 1) % room.outer.length], long = Math.hypot(x2 - x1, y2 - y1), n = Math.max(1, Math.round(long / 12));
         for (let s = 0; s < n; s++) {
           const t = (s + 0.5) / n, x = x1 + t * (x2 - x1), y = y1 + t * (y2 - y1), a = [(y2 - y1) / long, (x1 - x2) / long];
           const side = holds(room, [x + a[0] * 2, y + a[1] * 2]) ? -1 : 1, p = [x + side * a[0] * 12, y + side * a[1] * 12];
-          const next = floor.rooms.find((r) => holds(r, p));
-          if (next ? /garage|crawl/i.test(next.name) : !floor.walls.some((w) => inRing(p, w.outer))) next ? garage += long / n : wall += long / n;
+          const next = floor.rooms.findIndex((r) => holds(r, p)), feet = long / n / 12;
+          if (next >= 0) {
+            if (/garage|crawl/i.test(floor.rooms[next].name)) garage += feet;
+            if (next !== i) beside.set(next, (beside.get(next) || 0) + feet);
+          } else if (!floor.walls.some((w) => inRing(p, w.outer))) wall += feet;
         }
       });
-      const ft = floor.height / 12, ground = area(room.outer) / 144;
-      let glass = 0, sun = 0, doors = 0;
+      const glass = [];
+      let doors = 0;
       for (const o of floor.openings) {
-        if (!["window", "glass", "door"].includes(o.kind)) continue;
+        if (o.kind === "open") continue;
         const [x1, y1, x2, y2] = o.box, across = x2 - x1 > y2 - y1, c = [(x1 + x2) / 2, (y1 + y2) / 2], n = across ? [0, 1] : [1, 0], reach = (across ? y2 - y1 : x2 - x1) / 2 + 5;
         const ends = [-1, 1].map((s) => [c[0] + s * n[0] * reach, c[1] + s * n[1] * reach]), mine = ends.findIndex((p) => holds(room, p));
         if (mine < 0 || floor.rooms.some((r) => holds(r, ends[1 - mine]))) continue;
         const size = (across ? x2 - x1 : y2 - y1) / 12 * (o.kind === "window" ? 3.8 : 6.7);
-        if (o.kind === "door") { doors += size; continue; }
+        if (o.kind === "door" || o.kind === "garage") { doors += size; continue; }
         const s = mine ? -1 : 1, facing = (front + 180 + Math.atan2(n[0] * s, n[1] * s) * 180 / Math.PI + 720) % 360;
-        glass += size; sun += size * SUN[Math.round(facing / 45) % 8];
+        glass.push({ size, facing, normal: [n[0] * s, n[1] * s] });
       }
-      const warm = cooling ? 18 : 60, outside = Math.max(0, wall / 12 * ft - glass - doors);
-      const load = below ? wall / 12 * ft * 0.08 * (cooling ? 0 : 25) + ground * (cooling ? 1 : 1.5)
-        : (outside * 0.08 + garage / 12 * ft * 0.05 + glass * 0.45 + doors * 0.3 + outside * 0.03) * warm  // the last part is drafts
-          + (top ? ground * 0.035 * (cooling ? 45 : 60) : 0) + (crawl.some((r) => holds(r, room.label)) ? ground * 0.05 * (cooling ? 5 : 35) : 0)
-          + (cooling ? sun * 30 + ground * 1.5 + (/kitchen/i.test(room.name) ? 1200 : 0) : 0);
-      const least = below ? 0 : ground * (cooling ? 4 : 5);  // an inside room still needs a little
-      out.push({ key: `${floor.id}:${i}`, floor: floor.id, room: i, name: room.name, feet: ground, load: Math.max(least, load) });
+      out.push({ key: `${floor.id}:${i}`, floor: floor.id, room: i, name: room.name, heated: heated(room), feet: area(room.outer) / 144, high: floor.height / 12,
+        wall, garage, beside, glass, doors, below, top: level === 0, crawl: crawl.some((r) => holds(r, room.label)) });
     });
   });
   return out;
 }
 
-// data: { vents, dampers, tons }, temps: Map of room key to °F, set: { front, cooling, target (°F) }
+// Heat a room loses (or gains) on a design day, in BTU an hour. Only the comparison between rooms matters.
+export function loads(model, front, cooling, windows) {
+  return shell(model, front).filter((r) => r.heated).map((r) => {
+    const kind = windowsIn(windows, r.floor, r.name), glass = r.glass.reduce((s, g) => s + g.size, 0), sun = r.glass.reduce((s, g) => s + g.size * SUN[Math.round(g.facing / 45) % 8], 0) * kind.sun / 0.7;
+    const warm = cooling ? 18 : 60, outside = Math.max(0, r.wall * r.high - glass - r.doors);
+    const load = r.below ? r.wall * r.high * 0.08 * (cooling ? 0 : 25) + r.feet * (cooling ? 1 : 1.5)
+      : (outside * 0.08 + r.garage * r.high * 0.05 + glass * kind.u + r.doors * 0.3 + outside * 0.03) * warm  // the last part is drafts
+        + (r.top ? r.feet * 0.035 * (cooling ? 45 : 60) : 0) + (r.crawl ? r.feet * 0.05 * (cooling ? 5 : 35) : 0)
+        + (cooling ? sun * 30 + r.feet * 1.5 + (/kitchen/i.test(r.name) ? 1200 : 0) : 0);
+    const least = r.below ? 0 : r.feet * (cooling ? 4 : 5);  // an inside room still needs a little
+    return { key: r.key, floor: r.floor, room: r.room, name: r.name, feet: r.feet, load: Math.max(least, load) };
+  });
+}
+
+// data: { vents, dampers, tons }, temps: Map of room key to °F, set: { front, cooling, target (°F), windows }
 export function balance(model, data, set, temps = new Map()) {
-  const rooms = loads(model, set.front, set.cooling).map((r) => ({ ...r, supplies: 0, returns: 0, flow: 0, temp: temps.get(`${r.floor}:${r.room}`) ?? null }));
+  const rooms = loads(model, set.front, set.cooling, set.windows).map((r) => ({ ...r, supplies: 0, returns: 0, flow: 0, temp: temps.get(`${r.floor}:${r.room}`) ?? null }));
   const byKey = new Map(rooms.map((r) => [r.key, r])), dampers = data.dampers.map((d) => ({ ...d, vents: 0, rooms: new Set() }));
   const vents = data.vents.map((v) => {
     const floor = model.floors.find((f) => f.id === v.floor), at = floor && roomAt(floor, v.x, v.y), room = at && byKey.get(`${v.floor}:${at.room}`), face = v.width * v.height / 144;

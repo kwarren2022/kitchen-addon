@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0
+- Plan view: see the house flat from straight above, on the 3D house, Airflow and Heating vents pages. Drag to move around. Marking devices or vents now starts in it.
+- Scroll to zoom in on the spot under the mouse, or pinch on a touch screen.
+- Airflow > Temperatures: how warm each room would settle with this wind and outside temperature, with the heating or cooling on or off. Tap a room to see which wind cools it most.
+- Window quality: say what glass you have and how well it seals, for the house or for one room. Heating vents uses it too.
+- Airflow starts with the windows closed.
+
 ## 0.7.0
 - 3D house: House > 3D house shows your floor plan in 3D. Lit rooms glow, and tapping a room or a device switches it.
 - Mark devices puts anything from Home Assistant where it is in the house, and moves or removes it later. Needs the grown-up PIN.
