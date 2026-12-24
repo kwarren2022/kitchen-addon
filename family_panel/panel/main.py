@@ -11,7 +11,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -30,7 +30,7 @@ from .house import SWITCHED, House, Kind, Model, Point, kind_of
 from .photos import MAX_BYTES, MOST, NotAPhoto, Photos
 from .upkeep import MOST as MOST_JOBS, Upkeep, should_tell
 
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 STATIC_DIR = Path(__file__).parent / "static"
 INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
 CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
@@ -321,7 +321,7 @@ def snapshot() -> dict:
                      "online": ha.state(c["entity"]) is not None} for c in opts["cameras"]],
         "doorbell": doorbell.out(ha), "kitchen_panel": KITCHEN_PANEL, "photos": {"count": len(photos.ids), "rev": photos.rev},
         "upkeep": upkeep.out(),
-        "house": {"rev": house.rev, "front": house.front, "vents": house.vents, "windows": house.windows, "marks": [{**m, "state": ha.state(m["entity"]), "unit": ha.attr(m["entity"], "unit_of_measurement") or ""}
+        "house": {"rev": house.rev, "front": house.front, "vents": house.vents, "windows": house.windows, "yard": house.yard, "lot": house.lot, "marks": [{**m, "state": ha.state(m["entity"]), "unit": ha.attr(m["entity"], "unit_of_measurement") or ""}
                                               for m in house.marks]},
     }
 
@@ -1071,7 +1071,7 @@ async def house_devices():
     for eid, full in ha.states.items():
         attrs = full["a"]
         kind = kind_of(eid, attrs)
-        if kind and (kind != "camera" or eid in cameras):
+        if kind and (kind != "camera" or eid in cameras or eid == opts["doorbell_camera"]):
             named = next((x["name"] for group in ("lights", "temperatures", "speakers", "cameras") for x in opts[group] if x["entity"] == eid), None)
             out.append({"entity": eid, "kind": kind, "name": named or attrs.get("friendly_name") or eid})
     return {"devices": sorted(out, key=lambda d: d["name"].lower())}
@@ -1115,6 +1115,7 @@ class VentIn(BaseModel):
     height: float = Field(ge=2, le=60)
     pipe: float = Field(default=6, ge=3, le=24)  # the pipe behind a supply, in inches across
     fpm: float | None = Field(default=None, gt=0, le=3000)  # air speed somebody measured at the grille
+    shutter: Literal[0, 25, 50, 75, 100] | None = None  # how far the grille's own shutter is open, or None without one
     damper: str | None = Field(default=None, max_length=20)
     new_damper: str | None = Field(default=None, min_length=1, max_length=40)
     floor: str = Field(max_length=30)
@@ -1182,6 +1183,21 @@ async def set_damper(damper_id: str, body: DamperIn):
     return damper
 
 
+class ShuttersIn(BaseModel):
+    positions: dict[str, Literal[0, 25, 50, 75, 100] | None] = Field(min_length=1, max_length=200)
+
+
+@app.put("/api/house/shutters")
+async def set_shutters(body: ShuttersIn):
+    """Notes how far the grilles' shutters are open, several at once. Nothing in the house moves."""
+    grown_up()
+    for vent_id in body.positions:
+        vent_or_404(vent_id)
+    house.set_shutters(body.positions)
+    await hub.changed()
+    return {"ok": True}
+
+
 class FurnaceIn(BaseModel):
     x: float = Field(ge=-1e5, le=1e5)
     y: float = Field(ge=-1e5, le=1e5)
@@ -1247,6 +1263,108 @@ async def set_system(body: SystemIn):
     return {"ok": True}
 
 
+@app.get("/api/house/yard")
+async def yard_picture(v: int = 0):
+    if not house.yard:
+        raise fail("There's no picture of the yard yet.", 404)
+    return FileResponse(house.yard_file, headers={"Cache-Control": "private, max-age=31536000, immutable" if v == house.yard["rev"] else "no-cache"})
+
+
+@app.put("/api/house/yard")
+async def set_yard(request: Request):
+    grown_up()
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > MAX_BYTES:
+            raise fail("That picture is over 25 MB.", 413)
+    async with adding:
+        try:
+            yard = await asyncio.to_thread(house.set_yard, bytes(data))
+        except NotAPhoto:
+            raise fail("That isn't a picture this app can open. A screenshot or JPEG works.", 415) from None
+        except OSError as exc:
+            log.warning("Couldn't save the yard picture: %s", exc)
+            raise fail("Couldn't save the picture. Home Assistant may be out of space.", 507) from exc
+    await hub.changed()
+    return yard
+
+
+AERIAL = os.environ.get("AERIAL_URL", "https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPPlus/ImageServer/exportImage")
+
+
+class SatelliteIn(BaseModel):
+    feet: Literal[300, 600, 1200]  # how much ground the picture is across
+
+
+@app.post("/api/house/yard/satellite")
+async def satellite(body: SatelliteIn):
+    """Asks the U.S. Geological Survey for its picture of the ground around Home Assistant's home. Only when a grown-up says so: it tells them where that is."""
+    grown_up()
+    lat, lon = ha.attr("zone.home", "latitude"), ha.attr("zone.home", "longitude")
+    if lat is None or lon is None or abs(lat) > 85:
+        raise fail("Home Assistant doesn't have a location for your home.", 404)
+    x, y = math.radians(lon) * 6378137, math.log(math.tan(math.pi / 4 + math.radians(lat) / 2)) * 6378137
+    half = body.feet * 0.3048 / 2 / math.cos(math.radians(lat))  # this map stretches the ground away from the equator
+    ask = {"bbox": f"{x - half},{y - half * 0.75},{x + half},{y + half * 0.75}", "bboxSR": 3857, "imageSR": 3857, "size": "2048,1536", "format": "jpg", "f": "image"}
+    try:
+        async with httpx.AsyncClient(timeout=45, follow_redirects=True) as web:
+            out = await web.get(AERIAL, params=ask)
+        if not out.is_success or not out.headers.get("content-type", "").startswith("image/"):
+            raise httpx.HTTPError("not a picture")
+        async with adding:
+            yard = await asyncio.to_thread(house.set_yard, out.content)
+    except (httpx.HTTPError, NotAPhoto):
+        raise fail("The U.S. Geological Survey didn't send a picture. Try again later, or choose a picture yourself.", 502) from None
+    except OSError as exc:
+        log.warning("Couldn't save the yard picture: %s", exc)
+        raise fail("Couldn't save the picture. Home Assistant may be out of space.", 507) from exc
+    await hub.changed()
+    return yard
+
+
+class LotIn(BaseModel):
+    points: list[Point] | None = Field(default=None, min_length=3, max_length=60)
+
+
+@app.put("/api/house/lot")
+async def set_lot(body: LotIn):
+    """The property line, as its corners in order, or nothing to take it off."""
+    grown_up()
+    house.set_lot(body.points)
+    await hub.changed()
+    return {"ok": True}
+
+
+Share = Annotated[float, Field(ge=0, le=1)]
+
+
+class YardPlace(BaseModel):
+    """Two spots in the picture, as shares of its width and height, and where they are on the plan."""
+    at: list[Annotated[list[Share], Field(min_length=2, max_length=2)]] = Field(min_length=2, max_length=2)
+    to: list[Point] = Field(min_length=2, max_length=2)
+
+
+@app.put("/api/house/yard/place")
+async def place_yard(body: YardPlace):
+    grown_up()
+    if not house.yard:
+        raise fail("There's no picture of the yard yet.", 404)
+    if math.dist(*body.at) < 0.005 or math.dist(*body.to) < 12:
+        raise fail("Those two corners are too close together. Tap two different corners of the house.", 422)
+    house.place_yard(body.at, body.to)
+    await hub.changed()
+    return house.yard
+
+
+@app.delete("/api/house/yard")
+async def remove_yard():
+    grown_up()
+    house.remove_yard()
+    await hub.changed()
+    return {"ok": True}
+
+
 class MarkEdit(BaseModel):
     name: str = Field(min_length=1, max_length=60)
     kind: Kind
@@ -1275,7 +1393,7 @@ def check_kind(entity: str, kind: str) -> None:
 @app.post("/api/house/marks", status_code=201)
 async def add_mark(body: MarkIn):
     grown_up()
-    if body.entity not in ha.states or body.entity.startswith("camera.") and body.entity not in cameras:
+    if body.entity not in ha.states or body.entity.startswith("camera.") and body.entity not in {*cameras, opts["doorbell_camera"]}:
         raise fail("Home Assistant doesn't have that device.", 404)
     check_kind(body.entity, body.kind)
     if len(house.marks) >= 200:

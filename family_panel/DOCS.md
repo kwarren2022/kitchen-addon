@@ -94,23 +94,30 @@ is easier on the tablet. Many recorders squeeze that stream; `wide: true` stretc
 ## 3D house
 
 **House → 3D house** shows your home from above. Drag to turn it and pinch to zoom. Tap a device to use it, or a room to
-switch all the lights marked in it.
+switch all the lights marked in it. **Devices**, **Fresh air**, **Temperatures** and **Vents** at the top change what the
+same picture shows.
 
 **Add house plan** takes a `house.json` file with the walls and rooms. It stays in this app's data on your Home Assistant.
 **Mark devices → Replace plan** swaps it for a newer one and keeps your devices where they are.
 
 **Mark devices** (grown-up PIN) puts your devices on it: pick one, then tap where it is. Drag to move one, or tap it to
 rename or remove it. Lights, switches, fans, speakers and temperature sensors in Home Assistant can go on it, and so can
-the cameras listed in `cameras`. Everybody who can open Family can use what you mark.
+the cameras listed in `cameras` and the doorbell. Everybody who can open Family can use what you mark.
 
-**Airflow** shows where outside air would go. Tap a window or door in the picture to open or close it there, and tap a
+**Whole property** zooms out to the yard, for lights and cameras outside. To see the real driveway, trees and fences there,
+tap **Mark devices → Yard and property line**. **Get a satellite picture** sends your home's location, as set in Home
+Assistant, to the U.S. Geological Survey and saves the picture it sends back; nothing is sent until you choose it. Or choose
+your own picture from straight above, such as your survey. Then tap two corners of the house in it, and it's turned and sized
+to fit. **Draw the property line** by tapping its corners. It all stays in this app's data. A line you draw is a guide, not a survey.
+
+**Fresh air** shows where outside air would go. Tap a window or door in the picture to open or close it there, and tap a
 room to try an exhaust fan. **Wind** uses the wind from your weather entity, or any you choose. Set which way the front door
 faces once (grown-up PIN), or the wind will come from the wrong side. It opens nothing in the real house.
 
 It's an estimate for comparing choices: each room counts as one evenly mixed space, windows open halfway, and trees,
 neighboring houses and stairs are left out.
 
-**Airflow → Temperatures** estimates how warm each room would settle with that wind, the outside temperature and the
+**Temperatures** estimates how warm each room would settle with that wind, the outside temperature and the
 thermostat's setting. Wind pushes cold air in on the side it hits and strips heat from the glass there, so those rooms run
 cooler. **Window quality** (grown-up PIN) sets the glass and how well it seals for the house; tap a room to give it its own.
 It assumes the vents would keep the rooms even on a calm day, and leaves out sunshine. With the system off it looks about
@@ -119,11 +126,15 @@ It assumes the vents would keep the rooms even on a calm day, and leaves out sun
 **Plan view** shows the floor flat, from straight above: drag to move, scroll or pinch to zoom in on a spot. Marking
 devices or vents starts in it.
 
-**Heating vents** shares out your system's air. Tap **Mark vents**, then **Add supply** or **Add return**, and tap where it
+**Vents** shares out your system's air. Tap **Mark vents**, then **Add supply** or **Add return**, and tap where it
 is. Give its height on the wall, the grille's size, the pipe behind it and its damper; vents on one damper share it. Set the
 system's size in tons. The page then compares what each room gets with what it needs, from its outside walls, windows and
 temperature, and suggests dampers to turn. Temperatures come from sensors marked on the plan, or listed in `temperatures`
 under the same name as a room. The panel can't move a damper: turn it by hand, then note its new position.
+
+**Note the shutters** lists every supply, so you can walk around and note how far the shutter in each grille is open. Without
+a note it counts as open. A shutter only gets advice where its pipe has no damper of its own, because a half-shut grille is
+noisier than a damper.
 
 **Mark vents → Furnace and ducts** places the furnace and draws the main ducts: tap the start, each corner and the end,
 then **Finish duct** and give its size. The pipe from a duct to each vent is drawn as a straight guess and used for the

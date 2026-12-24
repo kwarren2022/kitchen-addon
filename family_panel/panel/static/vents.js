@@ -4,6 +4,8 @@
 const FREE = 0.75;        // share of a grille that is open
 const FACE = 400;         // feet a minute: faster than this through a return is noisy and starves the system
 const DAMPER = { 0: 0.05, 25: 0.2, 50: 0.5, 75: 0.85, 100: 1 };  // how much of the air a damper lets by
+const SHUTTER = { 0: 0.1, 25: 0.4, 50: 0.7, 75: 0.92, 100: 1 };  // the same for the shutter in a grille, which leaks more
+const both = (a, b) => 1 / Math.sqrt(1 / a ** 2 + 1 / b ** 2 - 1);  // one after the other
 const SUN = [0.5, 0.9, 1.3, 1.2, 1, 1.4, 1.5, 0.9];  // cooling: sun through windows facing N, NE, E ... NW
 
 const inRing = ([x, y], ring) => {
@@ -17,6 +19,9 @@ const inRing = ([x, y], ring) => {
 const holds = (room, at) => inRing(at, room.outer) && !room.holes.some((h) => inRing(at, h));
 const area = (ring) => Math.abs(ring.reduce((sum, [x, y], i) => { const [a, b] = ring[(i + 1) % ring.length]; return sum + x * b - a * y; }, 0) / 2);
 const heated = (r) => Boolean(r.name) && !/garage|closet|crawl/i.test(r.name) && area(r.outer) > 12 * 144;
+
+// The room a spot is in, "" for somewhere else in the house, or null outside.
+export const placeOf = (floor, x, y) => floor.rooms.find((r) => holds(r, [x, y]))?.name ?? (floor.walls.some((w) => inRing([x, y], w.outer)) ? "" : null);
 
 // The room a grille serves: where it was put, or the nearest room when it sits in a wall. Also a point just inside it.
 export function roomAt(floor, x, y) {
@@ -152,7 +157,15 @@ export function balance(model, data, set, temps = new Map()) {
     if (v.gate) { v.gate.vents++; v.gate.rooms.add(v.room); }
     v.reading = v.fpm ? v.fpm * v.face * FREE : null;
   }
-  const read = supplies.filter((v) => v.reading);
+  for (const r of rooms) {  // "Living 1", "Living 2" from left to right, so they can be told apart
+    const mine = supplies.filter((v) => v.room === r).sort((a, b) => a.x - b.x || a.y - b.y);
+    mine.forEach((v, i) => { v.number = mine.length > 1 ? i + 1 : 0; v.title = `${r.name}${v.number ? ` ${v.number}` : ""}`; });
+  }
+  // Everything that can be turned by hand. A shutter with its own damper stays open: the damper does the same with less noise.
+  const shutters = supplies.filter((v) => v.shutter != null).map((v) => ({ id: `shutter ${v.id}`, vent: v, open: v.shutter, rooms: new Set([v.room]), wide: v.gate?.vents === 1 }));
+  const gates = [...dampers, ...shutters];
+  const lets = (v, open) => both(v.gate ? DAMPER[open.get(v.gate.id)] : 1, v.shutter == null ? 1 : SHUTTER[open.get(`shutter ${v.id}`)]);
+  const now = new Map(gates.map((d) => [d.id, d.open])), read = supplies.filter((v) => v.reading);
   // Flow through every supply with the same push from the blower, less what the main ducts use up on the way.
   const flows = (letBy) => {
     const r = supplies.map((v, i) => v.r / letBy[i] ** 2), used = supplies.map(() => 0);
@@ -174,14 +187,14 @@ export function balance(model, data, set, temps = new Map()) {
     }
     return q;
   };
-  if (read.length) for (let turn = 0; turn < 8; turn++) {  // fit the grilles that were measured, each with its damper where it was then
-    const q = flows(supplies.map((v) => DAMPER[v.reading ? v.fpm_at ?? 100 : v.gate?.open ?? 100]));
+  if (read.length) for (let turn = 0; turn < 8; turn++) {  // fit the grilles that were measured, each with its damper and shutter where they were then
+    const q = flows(supplies.map((v) => v.reading ? both(DAMPER[v.fpm_at ?? 100], SHUTTER[v.shutter_at ?? 100]) : lets(v, now)));
     const k = read.reduce((n, v) => n + v.reading, 0) / supplies.reduce((n, v, i) => n + (v.reading ? q[i] : 0), 0);
     supplies.forEach((v, i) => { if (v.reading) v.r *= (q[i] * k / v.reading) ** 2; });
   }
   const total = read.length && read.length === supplies.length ? read.reduce((s, v) => s + v.reading, 0) : data.tons * 400;
   const share = (open) => {
-    const pass = flows(supplies.map((v) => v.gate ? DAMPER[open.get(v.gate.id)] : 1)), all = pass.reduce((a, b) => a + b, 0);
+    const pass = flows(supplies.map((v) => lets(v, open))), all = pass.reduce((a, b) => a + b, 0);
     return { all, cfm: pass.map((p) => all ? total * p / all : 0) };
   };
   const served = rooms.filter((r) => r.supplies), wants = (r) => {
@@ -191,26 +204,26 @@ export function balance(model, data, set, temps = new Map()) {
   };
   const sum = served.reduce((s, r) => s + wants(r), 0);
   for (const r of rooms) r.need = r.supplies ? total * wants(r) / sum : 0;
-  const now = new Map(dampers.map((d) => [d.id, d.open])), current = share(now);
+  const current = share(now);
   supplies.forEach((v, i) => { v.cfm = current.cfm[i]; v.room.flow += v.cfm; });
   const rate = (r) => !r.supplies ? "none" : r.flow < r.need * 0.8 ? "low" : r.flow > r.need * 1.25 ? "high" : "right";
   for (const r of rooms) r.grade = rate(r);
 
-  // Try every damper at each quarter turn until no single change helps. Never fully shut, and never choke the system.
-  const widest = share(new Map(dampers.map((d) => [d.id, 100]))).all, miss = (open) => {
+  // Try every damper and shutter at each quarter turn until no single change helps. Never fully shut, and never choke the system.
+  const widest = share(new Map(gates.map((d) => [d.id, 100]))).all, miss = (open) => {
     const { all, cfm } = share(open), got = new Map(served.map((r) => [r, 0]));
     supplies.forEach((v, i) => got.set(v.room, got.get(v.room) + cfm[i]));
     return served.reduce((s, r) => s + r.need / total * Math.log(Math.max(1, got.get(r)) / r.need) ** 2, 0)
-      + (all < widest * 0.6 ? 10 : 0) + dampers.reduce((s, d) => s + (100 - open.get(d.id)) / 100 * 0.01, 0);
+      + (all < widest * 0.6 ? 10 : 0) + gates.reduce((s, d) => s + (100 - open.get(d.id)) / 100 * (d.vent ? 0.02 : 0.01), 0);
   };
-  // A damper that only feeds rooms short of air is never turned down.
-  const least = new Map(dampers.map((d) => [d.id, d.rooms.size && [...d.rooms].every((r) => r.grade === "low") ? Math.max(25, d.open) : 25]));
-  let best = new Map(dampers.map((d) => [d.id, Math.max(25, d.open)])), score = miss(best);
-  for (const start of [best, new Map(dampers.map((d) => [d.id, 100]))]) {
+  // One that only feeds rooms short of air is never turned down.
+  const least = new Map(gates.map((d) => [d.id, d.wide ? 100 : d.rooms.size && [...d.rooms].every((r) => r.grade === "low") ? Math.max(25, d.open) : 25]));
+  let best = new Map(gates.map((d) => [d.id, Math.max(least.get(d.id), d.open)])), score = miss(best);
+  for (const start of [best, new Map(gates.map((d) => [d.id, 100]))]) {
     let at = new Map(start), left = miss(at);
     for (let pass = 0; pass < 12; pass++) {
       const before = left;
-      for (const d of dampers) for (const p of [25, 50, 75, 100]) if (p >= least.get(d.id)) { const next = new Map(at).set(d.id, p), m = miss(next); if (m < left - 1e-9) { at = next; left = m; } }
+      for (const d of gates) for (const p of [25, 50, 75, 100]) if (p >= least.get(d.id)) { const next = new Map(at).set(d.id, p), m = miss(next); if (m < left - 1e-9) { at = next; left = m; } }
       if (before === left) break;
     }
     if (left < score) { best = at; score = left; }
@@ -219,7 +232,7 @@ export function balance(model, data, set, temps = new Map()) {
   supplies.forEach((v, i) => later.set(v.room, later.get(v.room) + after.cfm[i]));
   for (const r of served) r.later = later.get(r);
   const tight = share(now).all < widest * 0.6;
-  for (const d of dampers) d.try = usable && d.vents && (miss(now) - score > 0.003 || tight) ? best.get(d.id) : d.open;
+  for (const d of gates) d.try = usable && (d.vent || d.vents) && (miss(now) - score > 0.003 || tight) ? best.get(d.id) : d.open;
 
   const have = returns.reduce((s, v) => s + v.face * 144, 0);
   // Air can only be drawn back as fast as it is blown out, shared here by the size of each return.
@@ -229,6 +242,6 @@ export function balance(model, data, set, temps = new Map()) {
     const cfm = supplies.reduce((n, v) => n + (under(v.link?.duct) ? v.cfm : 0), 0);
     return { id: d.id, cfm, fpm: cfm / (d.width * d.height / 144) };
   });
-  return { rooms, vents, dampers, total, ducts, mains, carries: supplies.reduce((n, v) => n + comfortable(v.pipe), 0), target: set.target, measured: read.length, supplies: supplies.length, returns: { count: returns.length, have, want: total / FACE / FREE * 144 }, tight,
+  return { rooms, vents, dampers, shutters, total, ducts, mains, carries: supplies.reduce((n, v) => n + comfortable(v.pipe), 0), target: set.target, measured: read.length, supplies: supplies.length, returns: { count: returns.length, have, want: total / FACE / FREE * 144 }, tight,
     lost: vents.filter((v) => v.type === "supply" && !v.room).length };
 }

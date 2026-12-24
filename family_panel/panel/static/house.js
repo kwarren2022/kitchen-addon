@@ -40,13 +40,13 @@ export function createHouse(on) {
   canvas.setAttribute("aria-hidden", "true");  // everything it shows can also be reached through the buttons on top
   host.append(canvas, layer);
   const gl = new T.WebGLRenderer({ canvas, antialias: true });  // throws where 3D isn't available
-  const scene = new T.Scene(), camera = new T.PerspectiveCamera(28, 1, 1, 1000), plan = new T.Group();
+  const scene = new T.Scene(), camera = new T.PerspectiveCamera(28, 1, 1, 3000), plan = new T.Group();
   const controls = new T.OrbitControls(camera, canvas), ray = new T.Raycaster();
-  controls.enableDamping = false; controls.maxPolarAngle = 0.95; controls.minDistance = 12; controls.maxDistance = 300;
+  controls.enableDamping = false; controls.maxPolarAngle = 0.95; controls.minDistance = 12; controls.maxDistance = 900;
   controls.screenSpacePanning = false; controls.zoomToCursor = true;
   plan.rotation.x = -Math.PI / 2; plan.scale.setScalar(1 / 12);
   const ground = new T.Mesh(new T.PlaneGeometry(20000, 20000), new T.MeshLambertMaterial());
-  ground.position.z = -3;
+  ground.position.z = -3; ground.material.depthWrite = false; ground.renderOrder = -2;  // drawn first, so nothing ever flickers against it
   const sky = new T.HemisphereLight("#ffffff", "#8a8a80", 2.1), sun = new T.DirectionalLight("#fff3dd", 1.5);
   sun.position.set(-40, 70, 45);
   scene.add(plan, sky, sun);
@@ -57,7 +57,7 @@ export function createHouse(on) {
     return new T.CanvasTexture(c);
   })();
 
-  let model = null, floor = null, marks = [], editing = false, tall = false, level = false, dark = null, rooms = [], glows = [], pins = new Map(), names = [], wanted = 0, drag = null, pipes = null, laid = [];
+  let model = null, floor = null, marks = [], editing = false, tall = false, level = false, dark = null, rooms = [], glows = [], pins = new Map(), names = [], wanted = 0, drag = null, pipes = null, laid = [], wide = false, around = [], lot = null, yard = null, yardKey = "";
 
   // ---- airflow: streaks that drift the way the air would
   const still = matchMedia("(prefers-reduced-motion: reduce)");
@@ -164,6 +164,14 @@ export function createHouse(on) {
     };
     const taken = [];
     for (const [id, el] of pins) { const m = drag?.id === id && drag.at ? { x: drag.at[0], y: drag.at[1] } : marks.find((q) => q.id === id); taken.push(put(el, m.x, m.y)); }
+    // A name shows only where it doesn't cover another device or another name. The list beside the picture has them all.
+    const ball = wide ? 18 : 23, tags = [];
+    [...pins.values()].forEach((el, i) => {
+      const [x, y] = [taken[i][0], -taken[i][1]], half = el.lastChild.textContent.length * 3.7 + 8, top = y + ball, under = top + 24;
+      const free = !taken.some(([a, b], k) => k !== i && Math.abs(a - x) < half + ball && -b + ball > top && -b - ball < under) && !tags.some(([a, b, h]) => Math.abs(a - x) < half + h && Math.abs(b - top) < 24);
+      if (el.lastChild.hidden === free) el.lastChild.hidden = !free;
+      if (free) tags.push([x, top, half]);
+    });
     if (air && !air.spouts) for (const w of air.ways) if (w.id != null) put(vents.get(w.id), ...w.at);
     const perInch = h / (2 * Math.tan(camera.fov * Math.PI / 360) * camera.position.distanceTo(controls.target)) / 12;
     for (const n of names) {
@@ -182,29 +190,57 @@ export function createHouse(on) {
   };
   new ResizeObserver(resize).observe(host);
 
+  // The house, with the devices just outside it. Or the whole property: every device, and the yard picture.
+  function frame() {
+    const box = (pts) => [0, 1].flatMap((k) => [Math.min, Math.max].map((f) => f(...pts.map((p) => p[k])))), [x0, x1, y0, y1] = box(floor.walls.flatMap((q) => q.outer));
+    const near = ([x, y]) => x > x0 - 180 && x < x1 + 180 && y > y0 - 180 && y < y1 + 180, pad = (list, n) => list.flatMap(([x, y]) => [[x - n, y - n], [x + n, y + n]]);
+    if (!wide) return box([[x0, y0], [x1, y1], ...pad(around.filter((p) => near(p) && (p[0] < x0 || p[0] > x1 || p[1] < y0 || p[1] > y1)), 30)]);
+    const most = 4800, edge = ([x, y]) => [Math.max(x0 - most, Math.min(x1 + most, x)), Math.max(y0 - most, Math.min(y1 + most, y))];
+    if (lot) return box([[x0, y0], [x1, y1], ...pad(lot, 60), ...pad(around.map(edge), 60)]);
+    return box([...(yard ? yard.userData.corners.map(edge) : [[x0 - 480, y0 - 480], [x1 + 480, y1 + 480]]), ...pad(around.map(edge), 60)]);
+  }
   function home() {
-    const xs = floor.walls.flatMap((q) => q.outer.map((p) => p[0])), ys = floor.walls.flatMap((q) => q.outer.map((p) => p[1]));
-    const wide = (Math.max(...xs) - Math.min(...xs)) / 12, deep = (Math.max(...ys) - Math.min(...ys)) / 12;
-    const side = camera.aspect < 0.95 && wide > deep, [across, away] = side ? [deep, wide] : [wide, deep];  // a tall phone sees a wide house from its end
+    const [x0, x1, y0, y1] = frame(), long = (x1 - x0) / 12, deep = (y1 - y0) / 12;
+    const side = camera.aspect < 0.95 && long > deep, [across, away] = side ? [deep, long] : [long, deep];  // a tall phone sees a wide house from its end
     const half = Math.tan(camera.fov * Math.PI / 360), far = Math.max(across / 2 / (half * camera.aspect), away / 2 / half * 0.85) * 1.12 + away * 0.3;
-    controls.target.set(0, 0, 0);
+    plan.updateWorldMatrix(true, false); controls.target.copy(plan.localToWorld(new T.Vector3((x0 + x1) / 2, (y0 + y1) / 2, 0)));
     if (level) {  // straight down, from so far away that the walls don't lean: a floor plan
-      const up = Math.max(across / 2 / (half * camera.aspect), away / 2 / half) * 1.1, middle = new T.Vector3((Math.max(...xs) + Math.min(...xs)) / 2, (Math.max(...ys) + Math.min(...ys)) / 2, 0);
-      plan.updateWorldMatrix(true, false); controls.target.copy(plan.localToWorld(middle));
-      controls.minDistance = 4 / half; controls.maxDistance = up * 1.6;
+      const up = Math.max(across / 2 / (half * camera.aspect), away / 2 / half) * 1.1;
+      controls.minDistance = 4 / half; controls.maxDistance = Math.max(up * 1.6, 8000);
       camera.position.copy(controls.target).add(new T.Vector3(side ? up * 5e-4 : 0, up, side ? 0 : up * 5e-4));
       controls.update(); return draw();
     }
-    camera.position.set(side ? far * 0.45 : 0, far * (side ? 0.89 : 0.83), side ? 0 : far * 0.56);
+    camera.position.copy(controls.target).add(new T.Vector3(side ? far * 0.45 : 0, far * (side ? 0.89 : 0.83), side ? 0 : far * 0.56));
     controls.update(); draw();
   }
 
   // In plan view one finger or the mouse slides the plan; in 3D it turns the house.
   function setLevel(on) {
     level = on;
-    camera.fov = on ? 3 : 28; camera.near = on ? 50 : 1; camera.far = on ? 20000 : 1000; camera.updateProjectionMatrix();
-    controls.minDistance = 12; controls.maxDistance = on ? Infinity : 300; controls.maxPolarAngle = on ? 0.001 : 0.95; controls.enableRotate = !on;
+    camera.fov = on ? 3 : 28; camera.near = on ? 50 : 1; camera.far = on ? 20000 : 3000; camera.updateProjectionMatrix();
+    controls.minDistance = 12; controls.maxDistance = on ? Infinity : 900; controls.maxPolarAngle = on ? 0.001 : 0.95; controls.enableRotate = !on;
     controls.mouseButtons.LEFT = on ? 2 : 0; controls.touches.ONE = on ? 1 : 0; controls.touches.TWO = on ? 2 : 3;
+  }
+
+  // The yard picture, turned and sized so that its two known spots land where they belong on the plan.
+  function spread(next) {
+    const key = next?.at ? JSON.stringify(next) : "";
+    if (key === yardKey) return false;
+    yardKey = key;
+    if (yard) { plan.remove(yard); yard.geometry.dispose(); yard.material.map.dispose(); yard.material.dispose(); yard = null; }
+    if (!key) return true;
+    const [[a, b], [c, d]] = next.at.map(([u, v]) => [u * next.ratio, -v]), [[p, q], [r, s]] = next.to;
+    const size = Math.hypot(r - p, s - q) / Math.hypot(c - a, d - b), turn = Math.atan2(s - q, r - p) - Math.atan2(d - b, c - a), cos = Math.cos(turn) * size, sin = Math.sin(turn) * size;
+    const put = (x, y) => [p + (x - a) * cos - (y - b) * sin, q + (x - a) * sin + (y - b) * cos], picture = new Image();
+    const map = new T.CanvasTexture(picture); map.colorSpace = "srgb"; map.anisotropy = 4; map.needsUpdate = false;
+    yard = new T.Mesh(new T.PlaneGeometry(next.ratio * size, size), new T.MeshBasicMaterial({ map, depthWrite: false }));
+    yard.position.set(...put(next.ratio / 2, -0.5), -2.5); yard.rotation.z = turn; yard.renderOrder = -1; yard.visible = false;
+    yard.userData = { keep: true, corners: [put(0, 0), put(next.ratio, 0), put(next.ratio, -1), put(0, -1)] };
+    const mine = yard;
+    picture.onload = () => { if (yard === mine) { map.needsUpdate = true; mine.visible = true; draw(); } };
+    picture.src = `api/house/yard?v=${next.rev}`;
+    plan.add(yard);
+    return true;
   }
 
   function clear() {
@@ -221,7 +257,7 @@ export function createHouse(on) {
     const top = tall ? floor.height : Math.min(LOW, floor.height), flat = (color, more) => new T.MeshLambertMaterial({ color, ...more });
     const wall = dark ? "#dfe6e0" : level ? "#47534d" : "#f6f2ea", glass = () => flat("#8fc4dd", level ? {} : { transparent: true, opacity: 0.45 });
     scene.background = new T.Color(dark ? "#0f1f19" : "#e4ebe2");
-    ground.material.color.set(dark ? "#1b3329" : "#c9d8c2");
+    ground.material.color.set(dark ? "#1b3329" : "#c9d8c2"); yard?.material.color.set(dark ? "#8d9691" : "#ffffff");
     const all = model.floors.flatMap((f) => f.walls.flatMap((q) => q.outer)), xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
     plan.position.set(-(Math.max(...xs) + Math.min(...xs)) / 24, 0, (Math.max(...ys) + Math.min(...ys)) / 24);
     plan.add(ground);
@@ -253,13 +289,15 @@ export function createHouse(on) {
   function lay() {
     for (const m of laid) { plan.remove(m); m.geometry.dispose(); m.material.dispose(); }
     laid = [];
-    for (const { type, points, wide, draft } of pipes || []) {
-      const material = () => new T.MeshBasicMaterial({ color: type === "supply" ? "#c4551f" : "#1f6f9e", transparent: true, opacity: draft ? 0.9 : wide > 6 ? 0.55 : 0.7, depthTest: false });
+    const line = lot && { type: "lot", points: [...lot, lot[0]], wide: 22 };
+    for (const { type, points, wide, draft } of [...(pipes || []), ...(line ? [line] : [])]) {
+      const material = () => type === "lot" ? new T.MeshBasicMaterial({ color: "#ffe45c" }) : new T.MeshBasicMaterial({ color: type === "supply" ? "#c4551f" : "#1f6f9e", transparent: true, opacity: draft ? 0.9 : wide > 6 ? 0.55 : 0.7, depthTest: false });
       const put = (geometry, x, y, turn = 0) => { const m = add(geometry, material(), 1); m.position.set(x, y, 1); m.rotation.z = turn; m.renderOrder = 1; laid.push(m); };
       for (let i = 1; i < points.length; i++) {
         const [a, b] = points[i - 1], [c, d] = points[i];
         put(new T.PlaneGeometry(Math.hypot(c - a, d - b), wide), (a + c) / 2, (b + d) / 2, Math.atan2(d - b, c - a));
       }
+      if (type === "lot") for (const [x, y] of points) put(new T.CircleGeometry(wide / 2, 12), x, y);
       if (draft) for (const [x, y] of points) put(new T.CircleGeometry(9, 20), x, y);
     }
   }
@@ -369,21 +407,23 @@ export function createHouse(on) {
 
   return {
     host, home,
-    show(next) {  // { model, floor, marks, editing, tall, level, air, ducts }
+    show(next) {  // { model, floor, marks, editing, tall, level, air, ducts, wide, around, yard, lot }
       const isDark = matchMedia("(prefers-color-scheme: dark)").matches, was = floor;
       const rebuild = next.model !== model || next.floor !== floor?.id || next.tall !== tall || Boolean(next.level) !== level || isDark !== dark, turned = Boolean(next.level) !== level;
-      ({ model, editing, tall } = next); dark = isDark;
+      const zoomed = Boolean(next.wide) !== wide, relined = JSON.stringify(next.lot) !== JSON.stringify(lot);
+      ({ model, editing, tall, around, lot = null } = next); wide = Boolean(next.wide); dark = isDark;
+      const moved = spread(next.yard);
       if (turned) setLevel(Boolean(next.level));
       if (!drag) marks = next.marks.map((m) => ({ ...m }));
       floor = model.floors.find((f) => f.id === next.floor) || model.floors[0];
-      host.classList.toggle("editing", editing);
-      if (rebuild) build();
-      if (rebuild || next.air !== shown) { shown = next.air; setAir(shown); }
-      if (rebuild || next.ducts !== pipes) { pipes = next.ducts; if (rebuild) laid = []; lay(); }
+      host.classList.toggle("editing", editing); host.classList.toggle("wide", wide);
+      if (rebuild || moved) build();
+      if (rebuild || moved || next.air !== shown) { shown = next.air; setAir(shown); }
+      if (rebuild || moved || relined || next.ducts !== pipes) { pipes = next.ducts; if (rebuild || moved) laid = []; lay(); }
       light();
       drawPins();
       if (!was) resize();
-      if (!was || turned || level && was.id !== floor.id) home();
+      if (!was || turned || zoomed || (moved || relined && !editing) && wide || level && was.id !== floor.id) home();
     },
   };
 }

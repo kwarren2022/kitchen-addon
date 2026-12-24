@@ -35,6 +35,7 @@ CALS = {
     "calendar.google": [event("Work trip", at(5, 8), at(5, 17))],
 }
 STATES = {
+    "zone.home": ("0", {"latitude": 38.8893, "longitude": -77.0502, "radius": 100}),  # the Lincoln Memorial
     "weather.home": ("cloudy", {"temperature": 34, "temperature_unit": "°F", "wind_speed": 16.1, "wind_speed_unit": "km/h", "wind_bearing": 315}), "input_boolean.parent_mode": ("off", {}),
     "weather.day_night": ("cloudy", {"temperature": 34}), "input_boolean.parent_mode": ("off", {}),
     "person.alex": ("home", {}), "person.jo": ("not_home", {}),
@@ -220,6 +221,14 @@ async def calendar(eid: str, start: datetime, end: datetime):
     def out(v):
         return {"dateTime": v.isoformat()} if isinstance(v, datetime) else {"date": v.isoformat()}
     return [{**e, "start": out(e["start"]), "end": out(e["end"])} for e in CALS[eid] if aware(e["start"]) < end and aware(e["end"]) > start]
+
+
+@app.get("/aerial")
+async def aerial(bbox: str):
+    calls.append(["aerial", bbox, {}])
+    out = io.BytesIO()
+    Image.new("RGB", (2048, 1536), "#5b7a4c").save(out, "JPEG")
+    return Response(out.getvalue(), media_type="image/jpeg")
 
 
 @app.get("/api/camera_proxy/{eid}")

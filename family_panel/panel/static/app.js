@@ -220,7 +220,7 @@ function band() {
   return `<div class="band"><div>${bigClock()}<h1>${longDay(S.today)}</h1></div>
     ${w ? `<div class="sky"><div class="wx-now">${skyIcon(w.state)}<strong>${degrees(w.temp)}</strong><span>${esc(WEATHER[w.state] || w.state)}<small style="display:block">${range}</small></span></div>
       ${sky?.hours.length ? `<div class="hours">${sky.hours.map((h, i) => `<div>${i ? hour(h.hour) : "Now"}${skyIcon(h.state)}<b>${degrees(h.temp)}</b>${h.rain >= 20 ? `${h.rain}%` : ""}</div>`).join("")}</div>` : ""}</div>` : "<div></div>"}
-    ${S.home.length ? `<div class="home">${S.home.map((p) => `<span class="${p.state === "home" ? "" : "away"}">${dot(p.name)}<span>${esc(p.name)} <small>${p.state === "home" ? "Home" : p.state == null ? "Unknown" : p.state === "not_home" ? "Away" : esc(p.state)}</small></span></span>`).join("")}</div>` : ""}</div>`;
+    ${S.home.length || S.photos.count ? `<div class="home">${S.home.map((p) => `<span class="${p.state === "home" ? "" : "away"}">${dot(p.name)}<span>${esc(p.name)} <small>${p.state === "home" ? "Home" : p.state == null ? "Unknown" : p.state === "not_home" ? "Away" : esc(p.state)}</small></span></span>`).join("")}${S.photos.count ? '<button class="btn" data-do="slideshow">Show photos</button>' : ""}</div>` : ""}</div>`;
 }
 const upcoming = (events) => events.filter((e) => !e.all_day && minutesTo(e.end) > 0)[0];
 function nextUp(events) {
@@ -252,51 +252,62 @@ function drawIdle() {
     ${S.weather ? `<p>${degrees(S.weather.temp)} ${esc(WEATHER[S.weather.state] || S.weather.state)}</p>` : ""}${e ? `<p>${esc(e.title)} at ${clock(e.start)}</p>` : ""}</div>`;
   drawKeys();
 }
-// The night clock stays up until Exit, so its lights can be switched, or the screen brushed, without waking the panel.
+// The night clock and the photos stay up until Exit, so their buttons work, or the screen can be brushed, without waking the panel.
+const stays = () => atNight() || !idle.hidden && idle.className === "photos";
 const atNight = () => !idle.hidden && idle.className === "night";
 let lastKeys = "";
 function drawKeys() {
-  const html = !atNight() ? "" : S.night_lights.map((l) => l.state == null || l.state === "unavailable" ? `<button disabled>${esc(l.name)}<small>Offline</small></button>`
+  const html = idle.className === "photos" ? `${album.ids.length > 1 ? '<button data-do="slide" data-n="-1" aria-label="Previous photo">‹</button><button data-do="slide" data-n="1" aria-label="Next photo">›</button>' : ""}<button class="out" data-do="exitidle">Exit</button>` : !atNight() ? "" : S.night_lights.map((l) => l.state == null || l.state === "unavailable" ? `<button disabled>${esc(l.name)}<small>Offline</small></button>`
     : `<button role="switch" aria-checked="${l.state === "on"}" data-do="light" data-id="${esc(l.id)}">${esc(l.name)}<small>${l.state === "on" ? "On" : "Off"}</small></button>`).join("")
-    + '<button data-do="exitnight">Exit</button>';
+    + '<button data-do="exitidle">Exit</button>';
   if (html === lastKeys) return;
   const keys = $(".keys", idle), i = [...keys.children].indexOf(document.activeElement);
   keys.innerHTML = lastKeys = html;
   keys.children[i]?.focus();
 }
 const SLIDE = 30000;
-let album = { rev: 0, ids: [], tall: [] }, queue = [], slideTimer = 0, asked = false, awake = null;
+let album = { rev: 0, ids: [], tall: [] }, queue = [], seen = [], slideAt = -1, slideTurn = 0, slideTimer = 0, asked = false, awake = null;
 async function loadAlbum() {
   if (S?.photos && S.photos.rev !== album.rev) {
     album = await api("GET", "api/photos");
-    queue = queue.filter((i) => album.ids.includes(i));
+    queue = queue.filter((i) => album.ids.includes(i)); seen = []; slideAt = -1;
   }
 }
-async function nextSlide() {
-  clearTimeout(slideTimer);
-  slideTimer = setTimeout(nextSlide, SLIDE);
-  if (document.hidden) return;
+function pickSlide() {  // the next photo, or two tall ones side by side
   if (!queue.length) {  // every photo once, in a new order each time round
     queue = [...album.ids];
     for (let i = queue.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [queue[i], queue[j]] = [queue[j], queue[i]]; }
     if (queue.length > 1 && idle.dataset.photo?.includes(queue.at(-1))) queue.reverse();
   }
   const id = queue.pop(), wide = innerWidth / innerHeight > 1.2;
-  if (!id) return;
+  if (!id) return null;
   const ids = [id];
   if (wide && album.tall.includes(id)) {  // two tall photos fill a wide screen; the last odd one borrows a partner
     const i = queue.findLastIndex((x) => album.tall.includes(x)), others = album.tall.filter((x) => x !== id);
     if (i >= 0) ids.push(...queue.splice(i, 1));
     else if (others.length) ids.push(others[Math.floor(Math.random() * others.length)]);
   }
-  const key = [...ids].sort().join();
+  return ids;
+}
+// step: 1 or -1 when somebody moves through them by hand. Going back shows the ones just seen.
+async function nextSlide(step = 0) {
+  clearTimeout(slideTimer);
+  slideTimer = setTimeout(nextSlide, SLIDE);
+  if (document.hidden) return;
+  if (step < 0) { if (slideAt < 1) return; slideAt--; } else if (slideAt < seen.length - 1) slideAt++; else {
+    const ids = pickSlide();
+    if (!ids) return;
+    seen.push(ids); if (seen.length > 60) seen.shift(); slideAt = seen.length - 1;
+  }
+  const ids = seen[slideAt], turn = ++slideTurn, key = [...ids].sort().join();
+  idle.toggleAttribute("data-quick", Boolean(step));
   if (key === idle.dataset.photo) return;
   const loads = await Promise.all(ids.map(async (x) => {
-    const img = Object.assign(new Image(), { alt: "", src: `api/photos/${x}` });
+    const img = Object.assign(new Image(), { alt: "", draggable: false, src: `api/photos/${x}` });
     try { await img.decode(); return img; } catch { return null; }
   }));
   const imgs = loads.filter(Boolean);
-  if (!imgs.length || idle.hidden || !slideTimer) return;
+  if (!imgs.length || idle.hidden || !slideTimer || turn !== slideTurn) return;
   // Fill the space unless that would cut off much of the photo, as with a lone tall photo on a wide screen.
   for (const img of imgs) {
     const shape = img.naturalWidth / img.naturalHeight / (innerWidth / imgs.length / innerHeight);
@@ -337,11 +348,22 @@ function minute() {
 }
 for (const type of ["pointerdown", "keydown"]) {
   addEventListener(type, (e) => {
-    if (atNight()) { if (e.key === "Escape") ACT.exitnight(); return; }
+    if (stays()) {
+      if (e.key === "Escape") ACT.exitidle();
+      if (!atNight() && (e.key === "ArrowLeft" || e.key === "ArrowRight")) nextSlide(e.key === "ArrowLeft" ? -1 : 1);
+      swipe = e.type === "pointerdown" && !e.target.closest?.("button") ? [e.clientX, e.clientY] : null;
+      return;
+    }
     touched = Date.now();
     if (!idle.hidden) { wake(); e.preventDefault(); e.stopPropagation(); swallow = true; setTimeout(() => { swallow = false; }, 400); draw(); }
   }, true);
 }
+let swipe = null;
+idle.addEventListener("pointerup", (e) => {
+  const from = swipe, dx = from && e.clientX - from[0];
+  swipe = null;
+  if (from && !atNight() && Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(e.clientY - from[1])) nextSlide(dx < 0 ? 1 : -1);
+});
 let swallow = false;  // the tap that wakes the screen must not also press what's under it
 addEventListener("click", (e) => { if (swallow) { e.stopPropagation(); e.preventDefault(); } }, true);
 setTimeout(function tick() { minute(); setTimeout(tick, 60000 - Date.now() % 60000 + 50); }, 60000 - Date.now() % 60000 + 50);
@@ -468,14 +490,14 @@ async function renewTile(id) {
 }
 
 // ---- 3D house -------------------------------------------------------------------
-const plan = { model: null, rev: 0, floor: "", tall: false, editing: false, placing: null, airflow: false, venting: false, level: false, before: false, view: null, busy: false, error: "" };
+const plan = { model: null, rev: 0, floor: "", tall: false, editing: false, placing: null, show: "lights", level: false, before: false, wide: false, lot: null, view: null, busy: false, error: "" };
 async function drawPlan() {
   if (!S.house.rev || plan.busy || plan.error) return;
   if (!plan.view || plan.rev !== S.house.rev) {
     plan.busy = true;
     try {
       const rev = S.house.rev, code = Promise.all([import(`./house.js${VERSION_TAG}`), import(`./air.js${VERSION_TAG}`), import(`./vents.js${VERSION_TAG}`), import(`./warmth.js${VERSION_TAG}`)]), model = await api("GET", `api/house?v=${rev}`), [{ createHouse }, ...parts] = await code, tools = Object.assign({}, ...parts);
-      plan.view ||= createHouse({ mark: tapMark, room: tapRoom, place: placeMark, move: (id, x, y) => saveMark(id, { x, y }), vent: turnVent, space: (i) => plan.venting ? ventRoomSheet(`${plan.floor}:${i}`) : spaceSheet(i) });
+      plan.view ||= createHouse({ mark: tapMark, room: tapRoom, place: placeMark, move: (id, x, y) => saveMark(id, { x, y }), vent: turnVent, space: (i) => plan.show === "vents" ? ventRoomSheet(`${plan.floor}:${i}`) : spaceSheet(i) });
       Object.assign(plan, { model, rev, tools }); air.floor = null; duct.key = "";
       if (!model.floors.some((f) => f.id === plan.floor)) plan.floor = model.floors[0].id;
     } catch (e) {
@@ -487,10 +509,88 @@ async function drawPlan() {
   const stage = $("#stage");
   if (!stage) return;
   if (plan.view.host.parentNode !== stage) stage.replaceChildren(plan.view.host);
-  stage.classList.toggle("laying", !!duct.draft || plan.placing === "furnace");  // taps go through the vents to the plan
-  plan.view.show({ model: plan.model, floor: plan.floor, air: plan.airflow ? air.view : plan.venting ? duct.view : null, ducts: plan.venting ? ductLines() : null, marks: plan.venting ? duct.marks : S.house.marks, editing: plan.editing, tall: plan.tall && !plan.level, level: plan.level });
+  stage.classList.toggle("laying", !!duct.draft || !!plan.lot || plan.placing === "furnace");  // taps go through the vents to the plan
+  plan.view.show({ model: plan.model, floor: plan.floor, air: { air: air.view, vents: duct.view }[plan.show] || null, ducts: plan.show === "vents" ? ductLines() : null, marks: plan.show === "vents" ? duct.marks : S.house.marks, editing: plan.editing, tall: plan.tall && !plan.level, level: plan.level,
+    wide: plan.wide, around: S.house.marks.filter((m) => m.floor === plan.floor).map((m) => [m.x, m.y]), yard: S.house.yard, lot: plan.lot ? plan.lot.length ? plan.lot : null : S.house.lot });
 }
 const levelKey = () => `<button class="btn" data-do="planlevel" aria-pressed="${plan.level}">Plan view</button>`;
+
+// One picture of the house, looked at in different ways.
+const LOOKS = { lights: "Devices", air: "Fresh air", warm: "Temperatures", vents: "Vents" };
+const looking = () => plan.show === "air" && air.warm ? "warm" : plan.show;
+const wideKey = () => `<button class="btn" data-do="planwide" aria-pressed="${plan.wide}">Whole property</button>`;
+const levelKeys = () => plan.model?.floors.length > 1 ? plan.model.floors.map((f) => `<button class="btn" data-do="planfloor" data-id="${esc(f.id)}" aria-pressed="${f.id === plan.floor}">${esc(f.name)}</button>`).join("") : "";
+// The same frame for every view, so the picture stays put while the rest changes. What to do next goes above the picture; the rest goes beside it.
+function planPage(keys, hint, says, side) {
+  const tabs = Object.entries(LOOKS).map(([v, l]) => `<button data-do="planshow" data-view="${v}" aria-pressed="${looking() === v}">${l}</button>`).join("");
+  return `<header><h1>3D house</h1><button class="btn" data-do="tab" data-tab="House">‹ House</button></header>
+    ${plan.editing ? "" : `<div class="views" role="group" aria-label="Show">${tabs}</div>`}<div class="btns tools slim">${keys}</div>${hint ? `<p class="muted" role="status">${hint}</p>` : ""}
+    <div class="airview"><div id="stage"></div><section>${says ? `<p class="muted" role="status">${says}</p>` : ""}${side}</section></div>`;
+}
+const viewKeys = () => `${levelKey()}${wideKey()}<button class="btn" data-do="planhome">Reset view</button>`;
+const SAYS = { playing: "Playing", paused: "Paused", on: "On", off: "Off" };
+function lightsPage() {
+  const here = plan.model.floors.find((f) => f.id === plan.floor), marks = S.house.marks.filter((m) => m.floor === plan.floor), spot = new Map(marks.map((m) => [m, plan.tools.placeOf(here, m.x, m.y)]));
+  const row = (m) => {
+    const turns = ["light", "plug", "fan"].includes(m.kind) && m.state != null, at = spot.get(m), room = at && at.toLowerCase() !== m.name.toLowerCase() ? at : "";
+    const says = m.state == null ? "Offline" : m.kind === "temperature" ? degrees(m.state) : m.kind === "camera" ? "Watch" : turns ? "" : SAYS[m.state] || "Off";
+    return `<button class="row ${turns && m.state === "on" ? "on" : ""}" data-do="planmark" data-id="${m.id}" ${turns ? `role="switch" aria-checked="${m.state === "on"}"` : ""}><span class="grow"><b>${esc(m.name)}</b>${room ? `<small>${esc(room)}</small>` : ""}</span>${turns ? '<span class="sw"></span>' : `<b>${says}</b>`}</button>`;
+  };
+  const group = (title, list) => list.length ? `<h2 class="gap">${title}</h2>${list.sort((a, b) => a.name.localeCompare(b.name)).map(row).join("")}` : "";
+  const outside = marks.filter((m) => spot.get(m) === null);
+  if (plan.lot) return planPage(`<button class="btn go" data-do="lotdone" ${plan.lot.length > 2 ? "" : "disabled"}>Finish line</button><button class="btn" data-do="lotundo" ${plan.lot.length ? "" : "disabled"}>Undo corner</button><button class="btn" data-do="lotcancel">Cancel</button>${wideKey()}<button class="btn" data-do="planhome">Reset view</button>`,
+    `Tap each corner of your property in order. ${plan.lot.length > 2 ? "Finish line when they're all in." : "The line closes itself."} Drag and zoom to reach them.`, "", "");
+  if (plan.editing) return planPage(`${levelKeys()}<button class="btn go" data-do="planpick">${plan.placing ? "Pick another device" : "Pick a device"}</button>${viewKeys()}<button class="btn" data-do="yard">Yard and property line</button><button class="btn" data-do="planfile">Replace plan</button><button class="btn" data-do="planedit">Done</button>`,
+    plan.placing ? `Now tap where <b>${esc(plan.placing.name)}</b> is.${plan.wide ? "" : " Is it out in the yard? Tap Whole property first."}` : "Pick a device, then tap where it is, inside or out in the yard. Drag one to move it, or tap it to change or remove it.", "", group("Inside", marks.filter((m) => !outside.includes(m))) + group("Outside", outside));
+  return planPage(`${levelKeys()}${viewKeys()}${plan.level ? "" : `<button class="btn" data-do="planwalls" aria-pressed="${plan.tall}">Full walls</button>`}<button class="btn" data-do="planedit">Mark devices</button>`, "",
+    S.house.marks.length ? `Tap a device, or a room to switch its lights. ${plan.level ? "Drag to move around" : "Drag to turn"}, scroll or pinch to zoom.` : "Nothing is marked yet. Tap Mark devices to put your lights where they are.", group("Inside", marks.filter((m) => !outside.includes(m))) + group("Outside", outside));
+}
+
+// The picture of the property goes under the house by matching two corners of the house in it.
+const lining = { at: [], zoom: 1 };
+function yardSheet() {
+  const y = S.house.yard;
+  open(`<h1>Yard and property line</h1><p>${y ? y.at ? "Your property shows around the house. Tap Whole property to see all of it." : "The picture is saved, but not lined up with the house yet." : "Put a picture of your property under the house, so the driveway, trees and fences show and outside lights and cameras go where they really are."}</p>
+    <button class="row" data-do="satellite"><span class="grow"><b>Get a satellite picture</b><small>Free, from the U.S. Geological Survey</small></span><b>›</b></button>
+    <button class="row" data-do="yardpick"><span class="grow"><b>${y ? "Use a different picture" : "Choose a picture"}</b><small>Such as your survey, or a screenshot of the county's property map</small></span><b>›</b></button>
+    ${y ? `<button class="row" data-do="yardline"><span class="grow"><b>${y.at ? "Line it up again" : "Line it up"}</b><small>Tap two corners of the house</small></span><b>›</b></button>` : ""}
+    <button class="row" data-do="lotdraw"><span class="grow"><b>${S.house.lot ? "Draw the property line again" : "Draw the property line"}</b><small>${y?.at ? "Tap its corners on the picture" : "Easier once a picture is lined up"}</small></span><b>›</b></button>
+    ${S.house.lot ? '<button class="row" data-do="lotremove"><b class="grow">Remove the property line</b></button>' : ""}
+    <div class="btns">${y ? '<button class="btn danger" data-do="yardremove">Remove picture</button>' : ""}<button class="btn" data-do="close">Close</button></div>`, true);
+}
+function satelliteSheet() {
+  open(`<h1>Satellite picture</h1><p>This sends your home's location, as set in Home Assistant, to the U.S. Geological Survey, and saves the picture it sends back on your Home Assistant.</p><h3>How much to show</h3>
+    ${[[300, "The house and a small yard"], [600, "About 6 acres"], [1200, "About 25 acres"]].map(([n, l]) => `<button class="row" data-do="satelliteget" data-n="${n}"><span class="grow"><b>${n.toLocaleString("en-US")} feet across</b><small>${l}</small></span><b>›</b></button>`).join("")}
+    <p class="muted">The picture may be a few years old. If your house is near the edge or missing, choose a larger one.</p><div class="btns"><button class="btn" data-do="yard">Back</button></div>`, true);
+}
+const saveLot = (points) => asGrownUp(async () => { if (await attempt(() => api("PUT", "api/house/lot", { points }))) { if (sheet.open) sheet.close(); plan.lot = null; toast(points ? "Property line saved" : "Property line removed"); } refresh(false); });
+function farCorners() {  // the two corners of the house that are farthest apart, left one first
+  const floor = plan.model.floors.find((f) => f.openings.length) || plan.model.floors[0], pts = floor.walls.flatMap((w) => w.outer);
+  let best = [pts[0], pts[1]], far = 0;
+  for (const a of pts) for (const b of pts) { const d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (d > far) { far = d; best = a[0] < b[0] ? [a, b] : [b, a]; } }
+  return { floor, best };
+}
+function yardLine() {
+  Object.assign(lining, { at: [], zoom: 1 });
+  const { floor, best } = farCorners(), pts = floor.walls.flatMap((w) => w.outer), xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]), [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  const line = floor.walls.map((w) => [w.outer, ...w.holes].map((r) => `M${r.map(([x, y]) => `${x} ${-y}`).join("L")}Z`).join("")).join("");
+  open(`<div class="lineup"><h1>Line it up</h1><div class="twin"><p id="line-say" role="status"></p><svg class="mini" viewBox="${x0 - 60} ${-y1 - 60} ${x1 - x0 + 120} ${y1 - y0 + 120}" role="img" aria-label="Your floor plan with the two corners numbered"><path d="${line}"/>${best.map(([x, y], i) => `<g data-n="${i}"><circle cx="${x}" cy="${-y}" r="52"/><text x="${x}" y="${-y + 22}">${i + 1}</text></g>`).join("")}</svg></div>
+    <div class="yardpic"><div><img alt="Your property from above" src="api/house/yard?v=${S.house.yard.rev}" data-do="yardtap" draggable="false"></div></div>
+    <p class="error" hidden></p><div class="btns"><button class="btn" data-do="yardzoom" data-n="-1" aria-label="Smaller">−</button><button class="btn" data-do="yardzoom" data-n="1" aria-label="Larger">+</button><button class="btn" data-do="yardundo">Undo</button></div>
+    <div class="btns"><button class="btn" data-do="close">Cancel</button><button class="btn go" data-do="yardsave">Save</button></div></div>`);
+  lineUp();
+}
+function lineUp() {
+  const n = lining.at.length, holder = $(".yardpic > div", sheet), box = holder.parentNode, was = box.scrollWidth, [x, y] = [(box.scrollLeft + box.clientWidth / 2) / was, (box.scrollTop + box.clientHeight / 2) / box.scrollHeight];
+  $("#line-say", sheet).innerHTML = n < 2 ? `Tap <b>corner ${n + 1}</b> of the house in the picture. The small plan shows which one. Zoom in first for a closer fit.` : "Both corners are marked. Tap Save, or Undo to try one again.";
+  holder.style.width = `${lining.zoom * 100}%`;
+  if (was !== box.scrollWidth) { box.scrollLeft = x * box.scrollWidth - box.clientWidth / 2; box.scrollTop = y * box.scrollHeight - box.clientHeight / 2; }
+  holder.querySelectorAll("i").forEach((i) => i.remove());
+  lining.at.forEach(([u, v], i) => holder.insertAdjacentHTML("beforeend", `<i style="left:${u * 100}%;top:${v * 100}%">${i + 1}</i>`));
+  sheet.querySelectorAll(".mini g").forEach((g, i) => g.classList.toggle("now", i === n));
+  $("[data-do=yardsave]", sheet).disabled = n < 2; $("[data-do=yardundo]", sheet).disabled = !n;
+  $("[data-n='-1'][data-do=yardzoom]", sheet).disabled = lining.zoom <= 1; $("[data-n='1'][data-do=yardzoom]", sheet).disabled = lining.zoom >= 6;
+}
 
 // Airflow: a what-if on this screen only. Nothing here touches the house.
 const WINDS = { Calm: 0, Light: 4, Moderate: 9, Breezy: 15, Strong: 25 };
@@ -532,7 +632,7 @@ const GRADES = { good: "Fresh", some: "Slow", poor: "Stale" };
 const newAir = (m) => m > 1440 ? "Almost no new air" : m > 90 ? `New air in about ${Math.round(m / 60)} hours` : `New air in about ${plural(Math.max(1, Math.round(m)), "minute")}`;
 const FEELS = { cold: "Cold", cool: "Cooler", even: "Even", warm: "Warmer", hot: "Hot" }, RUNNING = { heat: "Heating on", cool: "Cooling on", off: "System off" };
 const PANES = { single: "Single pane", double: "Double pane", lowe: "Double, low-E", triple: "Triple pane" }, SEALS = { tight: "Tight", average: "Average", drafty: "Drafty" };
-function airPage(back) {
+function airPage() {
   const { wind, live, rooms, intake, outside, target, mode, btu, calm, short, temps } = airNow(), count = (g) => rooms.filter((r) => r.age === g && !/garage/i.test(r.name)).length, poor = count("poor"), slow = count("some");
   plan.floor = air.floor.id;
   const sensors = roomTemps(), k = (n) => `${(Math.round(n / 500) * 500).toLocaleString("en-US")} BTU an hour`, blame = btu - calm;
@@ -544,12 +644,9 @@ function airPage(back) {
   }).join("");
   const says = !air.warm ? `${poor ? `${plural(poor, "room")} with stale air.` : slow ? `Air is slow to change in ${plural(slow, "room")}.` : "Every living space gets fresh air."} About ${Math.round(intake / 10) * 10} cubic feet of outside air comes in each minute.`
     : mode === "off" ? "Where each room would be in about 3 hours with the system off." : `Where each room would settle with the thermostat at ${Math.round(target)}°. ${short ? `The system couldn't keep up${air.result.ways.some((w) => w.outside && w.open) ? " with these open" : ""}.` : `That takes about ${k(btu)}${blame > 500 ? `, ${k(blame).replace(" BTU an hour", "")} of it because of the wind` : ""}.`}`;
-  return `<header><h1>Airflow</h1><button class="btn" data-do="airflow">‹ 3D house</button></header>
-    <div class="btns tools slim"><button class="btn" data-do="airwarm" aria-pressed="${!air.warm}">Fresh air</button><button class="btn" data-do="airwarm" data-on="1" aria-pressed="${air.warm}">Temperatures</button>
-    <button class="btn" data-do="airwind">${wind.mph ? `Wind ${COMPASS[heading(wind.from)]} ${wind.mph} mph` : "No wind"}, ${Math.round(outside)}°${live ? " (now)" : ""}</button>${air.warm ? `<button class="btn" data-do="airsystem">${RUNNING[mode]}</button>` : ""}
-    <button class="btn" data-do="airglass">Window quality</button>${air.result.ways.some((w) => w.kind === "window" && w.open) ? '<button class="btn" data-do="airall">Close windows</button>' : '<button class="btn" data-do="airall" data-on="1">Open windows</button>'}${levelKey()}<button class="btn" data-do="planhome">Reset view</button></div>
-    <p class="muted" role="status">${S.house.front == null ? "First, tap Wind and set which way your front door faces. " : ""}${says}${S.house.windows.glass ? "" : " Tap Window quality to say what kind of windows you have."}</p>
-    <div class="airview lower"><div id="stage"></div><section><h2>Room by room</h2>${list}<p class="muted">Tap a window or door in the picture to open or close it here. It's an estimate to compare choices, not a measurement. ${air.warm ? "It leaves out sunshine, and assumes your vents would keep the rooms even on a calm day." : "It leaves out your heating and cooling, which has its own page."}</p></section></div>`;
+  return planPage(viewKeys(), "", "", `<div class="btns tools slim"><button class="btn" data-do="airwind">${wind.mph ? `Wind ${COMPASS[heading(wind.from)]} ${wind.mph} mph` : "No wind"}, ${Math.round(outside)}°${live ? " (now)" : ""}</button>${air.warm ? `<button class="btn" data-do="airsystem">${RUNNING[mode]}</button>` : ""}
+    <button class="btn" data-do="airglass">Window quality</button>${air.result.ways.some((w) => w.kind === "window" && w.open) ? '<button class="btn" data-do="airall">Close windows</button>' : '<button class="btn" data-do="airall" data-on="1">Open windows</button>'}</div>
+    <p class="muted" role="status">${S.house.front == null ? "First, tap Wind and set which way your front door faces. " : ""}${says}${S.house.windows.glass ? "" : " Tap Window quality to say what kind of windows you have."}</p><h2>Room by room</h2>${list}<p class="muted">Tap a window or door in the picture to open or close it here. It's an estimate to compare choices, not a measurement. ${air.warm ? "It leaves out sunshine, and assumes your vents would keep the rooms even on a calm day." : "It leaves out your heating and cooling, which are under Vents."}</p>`);
 }
 function glassSheet(room) {  // room: "floor:name", or nothing for the whole house
   const w = S.house.windows, own = room && w.rooms[room], at = own || (room ? {} : w), usual = { glass: w.glass || "double", seal: w.seal || "average" };
@@ -612,7 +709,7 @@ function ventNow() {
   flow.spots = spots;
   Object.assign(duct, {
     key, out, view: { ...flow, spouts: blown.map((x) => x.spot), rooms: out.rooms.filter((r) => r.floor === floor.id), flow: plan.tools.field(map, flow) },
-    marks: out.vents.map((x) => ({ id: x.id, kind: x.type, floor: x.floor, x: x.x, y: x.y, name: x.type === "return" ? "Return" : cfm(x.cfm), label: x.type === "return" ? "Return" : "Supply" })).concat(v.furnace ? [{ id: "furnace", kind: "furnace", floor: plan.floor, ...v.furnace, name: "Furnace", label: "Heating system" }] : []),
+    marks: out.vents.map((x) => ({ id: x.id, kind: x.type, floor: x.floor, x: x.x, y: x.y, name: x.type === "return" ? "Return" : `${x.number ? `${x.number} · ` : ""}${cfm(x.cfm)}`, label: x.type === "return" ? "Return" : "Supply" })).concat(v.furnace ? [{ id: "furnace", kind: "furnace", floor: plan.floor, ...v.furnace, name: "Furnace", label: "Heating system" }] : []),
   });
   return out;
 }
@@ -660,11 +757,10 @@ function drawTo(x, y) {
 }
 const SHARES = { low: "Too little", right: "About right", high: "Extra", none: "No supply" };
 function ventPage() {
-  const out = ventNow(), floors = plan.model.floors, turn = out.dampers.filter((d) => d.try !== d.open), cooling = duct.cooling ?? (S.climate?.action === "cooling" || S.climate?.mode === "cool");
-  const levels = floors.length > 1 ? floors.map((f) => `<button class="btn" data-do="planfloor" data-id="${esc(f.id)}" aria-pressed="${f.id === plan.floor}">${esc(f.name)}</button>`).join("") : "";
-  const bar = duct.draft ? `<button class="btn go" data-do="ductdone" ${duct.draft.points.length > 1 ? "" : "disabled"}>Finish duct</button><button class="btn" data-do="ductundo" ${duct.draft.points.length ? "" : "disabled"}>Undo point</button><button class="btn" data-do="ductcancel">Cancel</button><button class="btn" data-do="planhome">Reset view</button>`
-    : plan.editing ? `${levels}<button class="btn go" data-do="ventadd" data-type="supply" aria-pressed="${plan.placing === "supply"}">Add supply</button><button class="btn go" data-do="ventadd" data-type="return" aria-pressed="${plan.placing === "return"}">Add return</button><button class="btn" data-do="ducts">Furnace and ducts</button>${levelKey()}<button class="btn" data-do="planhome">Reset view</button><button class="btn" data-do="planedit">Done</button>`
-    : `${levels}<button class="btn" data-do="ventseason">${cooling ? "Cooling" : "Heating"}</button><button class="btn" data-do="ventsystem">${S.house.vents.tons} ton system</button>${levelKey()}<button class="btn" data-do="planhome">Reset view</button><button class="btn" data-do="planedit">Mark vents</button>`;
+  const out = ventNow(), turn = [...out.dampers, ...out.shutters].filter((d) => d.try !== d.open), cooling = duct.cooling ?? (S.climate?.action === "cooling" || S.climate?.mode === "cool");
+  const levels = levelKeys(), bar = duct.draft ? `<button class="btn go" data-do="ductdone" ${duct.draft.points.length > 1 ? "" : "disabled"}>Finish duct</button><button class="btn" data-do="ductundo" ${duct.draft.points.length ? "" : "disabled"}>Undo point</button><button class="btn" data-do="ductcancel">Cancel</button><button class="btn" data-do="planhome">Reset view</button>`
+    : plan.editing ? `${levels}<button class="btn go" data-do="ventadd" data-type="supply" aria-pressed="${plan.placing === "supply"}">Add supply</button><button class="btn go" data-do="ventadd" data-type="return" aria-pressed="${plan.placing === "return"}">Add return</button><button class="btn" data-do="ducts">Furnace and ducts</button>${levelKey()}<button class="btn" data-do="planhome">Reset view</button><button class="btn" data-do="shutters">Shutters</button><button class="btn" data-do="planedit">Done</button>`
+    : `${levels}${viewKeys()}<button class="btn" data-do="planedit">Mark vents</button>`;
   const hint = duct.draft ? `Tap where the ${duct.draft.type} duct ${duct.draft.points.length ? "turns or ends, then Finish duct" : "starts, by the furnace"}.` : plan.editing ? plan.placing ? `Now tap where the ${plan.placing} is.` : "Add a supply (blows air out) or a return (draws it back), then tap where it is. Scroll or pinch to zoom in first. Drag a vent to move it, or tap it to change it."
     : out.supplies ? `Sharing about ${cfm(out.total)} between ${plural(out.supplies, "supply", "supplies")}. ${out.measured === out.supplies ? "Based on your readings." : out.measured ? `${out.measured} of ${out.supplies} measured.` : "Estimated from grille and pipe sizes."}` : "Tap Mark vents to put your supplies and returns on the plan.";
   const list = out.rooms.filter((r) => r.supplies).sort((a, b) => a.flow / a.need - b.flow / b.need).map((r) => `<button class="row" data-do="ventroom" data-key="${esc(r.key)}"><span class="grow"><b>${esc(r.name)}</b><small>Gets ${cfm(r.flow)}, needs about ${cfm(r.need)}${r.temp == null ? "" : ` · ${Math.round(r.temp)}°`}</small>
@@ -677,10 +773,12 @@ function ventPage() {
   const none = out.rooms.filter((r) => !r.supplies).map((r) => r.name), { have, want, count } = out.returns;
   const dampers = out.dampers.length ? `<h2 class="gap">Dampers</h2>${out.dampers.map((d) => `<button class="row" data-do="damper" data-id="${d.id}"><span class="grow"><b>${esc(d.name)}</b><small>${esc([...d.rooms].map((r) => r.name).join(", "))} · now ${TURNS[d.open].toLowerCase()}</small></span><b>${d.try === d.open ? "Leave it" : `Try ${TURNS[d.try].toLowerCase()}`}</b></button>`).join("")}
     <p class="muted">${out.tight ? "Too many dampers are shut, which strains the blower. Open some first. " : ""}${turn.length ? "Turn them by hand a quarter at a time, wait a day, then note where they are here." : "Nothing here suggests a change."}</p>` : "";
+  const noted = out.shutters.length, shutters = out.supplies ? `<h2 class="gap">Shutters</h2>${out.shutters.map((d) => `<button class="row" data-do="shutter" data-id="${d.vent.id}"><span class="grow"><b>${esc(d.vent.title)}</b><small>Now ${TURNS[d.open].toLowerCase()}</small></span><b>${d.try === d.open ? "Leave it" : d.try === 100 ? "Open it" : `Try ${TURNS[d.try].toLowerCase()}`}</b></button>`).join("")}
+    <p class="muted">${noted ? `${noted < out.supplies ? `${plural(out.supplies - noted, "supply has", "supplies have")} no shutter noted and ${out.supplies - noted === 1 ? "counts" : "count"} as open. ` : ""}Where a pipe has its own damper, leave the shutter open and use the damper: it's quieter.` : "The shutters in your grilles count as open until you note where they are. Rooms whose pipes have no damper can then get advice too."}</p><div class="btns"><button class="btn" data-do="shutters">Note the shutters</button></div>` : "";
   const returns = out.supplies ? `<h2 class="gap">Returns</h2><p>${count ? `${plural(count, "return")}, ${Math.round(have)} square inches in all. This system would like about ${Math.round(want / 10) * 10}. ${have < want * 0.8 ? "<b>That looks small.</b> Every room gets less air when the blower can't draw enough back." : "That looks like enough."}` : "Mark your returns to check that they're large enough."}</p>` : "";
-  return `<header><h1>Heating vents</h1><button class="btn" data-do="venting">‹ 3D house</button></header><div class="btns tools slim">${bar}</div><p class="muted" role="status">${hint}</p>
-    <div class="airview"><div id="stage"></div><section>${missing}${list ? `<h2>Room by room</h2>${list}${none.length ? `<p class="muted">No supply marked: ${esc(none.join(", "))}.</p>` : ""}` : ""}${dampers}${pipes}${returns}
-    <p class="muted">An estimate. It assumes ordinary bends and no leaks, so a reading at each supply helps the most.</p></section></div>`;
+  const above = plan.editing || duct.draft;
+  return planPage(bar, above ? hint : "", above ? "" : hint, `${above ? "" : `<div class="btns tools slim"><button class="btn" data-do="ventseason">${cooling ? "Cooling" : "Heating"}</button><button class="btn" data-do="ventsystem">${S.house.vents.tons} ton system</button></div>`}${missing}${list ? `<h2>Room by room</h2>${list}${none.length ? `<p class="muted">No supply marked: ${esc(none.join(", "))}.</p>` : ""}` : ""}${dampers}${shutters}${pipes}${returns}
+    <p class="muted">An estimate. It assumes ordinary bends and no leaks, so a reading at each supply helps the most.</p>`);
 }
 function ventRoomSheet(key) {
   const r = ventNow().rooms.find((q) => q.key === key);
@@ -688,7 +786,7 @@ function ventRoomSheet(key) {
   const mine = duct.out.vents.filter((v) => v.room === r);
   open(`<h1>${esc(r.name)}</h1><p>${r.supplies ? `Gets about ${cfm(r.flow)} and needs about ${cfm(r.need)}. ${r.grade === "right" ? "That's about right." : r.grade === "low" ? "That's too little." : "That's more than it needs."}${Math.abs(r.later - r.flow) > 8 ? ` With the dampers as suggested: ${cfm(r.later)}.` : ""}` : "No supply is marked here."}</p>
     ${r.supplies && !r.returns ? '<p class="muted">There is no return in here, so air has to leave through the doorway. A shut door cuts the flow.</p>' : ""}
-    ${mine.map((v) => `<button class="row" data-do="vent" data-id="${v.id}"><span class="grow"><b>${v.type === "supply" ? "Supply" : "Return"}, ${PLACES[v.place].toLowerCase()}</b><small>${v.width} × ${v.height} in · ${cfm(v.cfm)}${v.link ? ` · ${Math.round(v.link.feet)} ft from the furnace` : ""}${v.gate ? ` · ${esc(v.gate.name)}` : ""}</small></span><b>›</b></button>`).join("")}
+    ${mine.map((v) => `<button class="row" data-do="vent" data-id="${v.id}"><span class="grow"><b>${v.type === "supply" ? `Supply${v.number ? ` ${v.number}` : ""}` : "Return"}, ${PLACES[v.place].toLowerCase()}</b><small>${v.width} × ${v.height} in · ${cfm(v.cfm)}${v.link ? ` · ${Math.round(v.link.feet)} ft from the furnace` : ""}${v.gate ? ` · ${esc(v.gate.name)}` : ""}${v.shutter == null ? "" : ` · shutter ${TURNS[v.shutter].toLowerCase()}`}</small></span><b>›</b></button>`).join("")}
     <div class="btns"><button class="btn" data-do="close">Close</button></div>`, true);
 }
 let venting = null;  // the vent on the sheet
@@ -700,12 +798,13 @@ function ventSheet(v) {
     ${supply ? `<label>Pipe behind it${pick("vent-pipe", [4, 5, 6, 7, 8, 10, 12].map((n) => [n, `${n} in round`]), v.pipe)}</label>
     <label>Damper in the pipe${pick("vent-damper", [["", "None, or not sure"], ...S.house.vents.dampers.map((d) => [d.id, d.name]), ["new", "Add a damper…"]], v.damper)}</label>
     <label id="vent-new" hidden>Name the damper<input id="vent-name" maxlength="40" placeholder="Damper 1"></label>
+    <label>Shutter in the grille${pick("vent-shutter", SHUTTERS, v.shutter)}</label>
     <label>Air speed at the grille (feet a minute)<input id="vent-fpm" type="number" inputmode="numeric" min="1" max="3000" step="any" value="${v.fpm ?? ""}" placeholder="If you've measured it"></label>` : ""}
     <p class="error" hidden></p><div class="btns">${v.id ? '<button class="btn danger" data-do="ventremove">Remove</button>' : '<button class="btn" data-do="close">Cancel</button>'}<button class="btn go" data-do="ventsave">Save</button></div>
     ${v.id ? '<div class="btns"><button class="btn" data-do="close">Cancel</button></div>' : ""}`, true);
   $("#vent-damper", sheet)?.addEventListener("change", (e) => { $("#vent-new", sheet).hidden = e.target.value !== "new"; if (e.target.value === "new") $("#vent-name", sheet).focus(); });
 }
-const ventBody = ({ type, place, width, height, pipe, fpm, damper, floor, x, y }) => ({ type, place, width, height, pipe, fpm, damper, floor, x, y });
+const ventBody = ({ type, place, width, height, pipe, fpm, shutter = null, damper, floor, x, y }) => ({ type, place, width, height, pipe, fpm, shutter, damper, floor, x, y });
 function sendVent(id, body) {
   asGrownUp(async () => {
     const out = await attempt(() => api(id ? "PUT" : "POST", id ? `api/house/vents/${id}` : "api/house/vents", body));
@@ -714,18 +813,33 @@ function sendVent(id, body) {
   });
 }
 function saveVent() {
-  const val = (id) => $(`#vent-${id}`, sheet)?.value, size = [val("width"), val("height")].map(Number), fpm = val("fpm"), damper = val("damper"), err = $(".error", sheet);
+  const val = (id) => $(`#vent-${id}`, sheet)?.value, size = [val("width"), val("height")].map(Number), fpm = val("fpm"), damper = val("damper"), shutter = val("shutter"), err = $(".error", sheet);
   const say = (m) => { err.textContent = m; err.hidden = false; };
   if (!size.every((n) => n >= 2 && n <= 60)) return say("Enter the grille's width and height in inches, from 2 to 60.");
   if (fpm && !(fpm > 0 && fpm <= 3000)) return say("The air speed should be between 1 and 3000 feet a minute.");
   const name = damper === "new" ? val("name").trim() || `Damper ${S.house.vents.dampers.length + 1}` : null;
-  sendVent(venting.id, { ...ventBody(venting), place: val("place"), width: size[0], height: size[1], pipe: Number(val("pipe") || venting.pipe), fpm: fpm ? Number(fpm) : null, damper: damper && damper !== "new" ? damper : null, new_damper: name });
+  sendVent(venting.id, { ...ventBody(venting), place: val("place"), width: size[0], height: size[1], pipe: Number(val("pipe") || venting.pipe), fpm: fpm ? Number(fpm) : null, shutter: shutter ? Number(shutter) : null, damper: damper && damper !== "new" ? damper : null, new_damper: name });
 }
 function damperSheet(id) {
   const d = ventNow().dampers.find((q) => q.id === id);
   if (d) open(`<h1>${esc(d.name)}</h1><p>${d.try === d.open ? "Leave it where it is." : `Try <b>${TURNS[d.try].toLowerCase()}</b>.`} Turn it by hand, then note here where it is.</p>
     ${[100, 75, 50, 25, 0].map((n) => `<button class="row ${n === d.open ? "on" : ""}" data-do="damperset" data-id="${d.id}" data-n="${n}" aria-pressed="${n === d.open}"><b class="grow">${TURNS[n]}</b>${n === d.open ? "<small>Now</small>" : n === d.try ? "<small>Suggested</small>" : ""}</button>`).join("")}
     <div class="btns"><button class="btn" data-do="close">Close</button></div>`, true);
+}
+const SHUTTERS = [["", "Not noted"], ...[100, 75, 50, 25, 0].map((n) => [n, TURNS[n]])];
+const sendShutters = (positions) => asGrownUp(async () => { if (await attempt(() => api("PUT", "api/house/shutters", { positions }))) { if (sheet.open) sheet.close(); toast("Shutters noted"); } refresh(false); });
+function shutterSheet(id) {
+  const d = ventNow().shutters.find((q) => q.vent.id === id);
+  if (d) open(`<h1>${esc(d.vent.title)} shutter</h1><p>${d.try === d.open ? "Leave it where it is." : `Try <b>${TURNS[d.try].toLowerCase()}</b>.`}${d.wide ? ` This pipe has its own damper, ${esc(d.vent.gate.name)}. Use that to cut the air, and leave the shutter open.` : ""} Move it by hand, then note here where it is.</p>
+    ${[100, 75, 50, 25, 0].map((n) => `<button class="row ${n === d.open ? "on" : ""}" data-do="shutterset" data-id="${id}" data-n="${n}" aria-pressed="${n === d.open}"><b class="grow">${TURNS[n]}</b>${n === d.open ? "<small>Now</small>" : n === d.try ? "<small>Suggested</small>" : ""}</button>`).join("")}
+    <div class="btns"><button class="btn" data-do="close">Close</button></div>`, true);
+}
+function shuttersSheet() {  // all of them at once, for a walk around the house
+  const list = ventNow().vents.filter((v) => v.type === "supply").sort((a, b) => (a.title || "~").localeCompare(b.title || "~"));
+  open(list.length ? `<h1>Shutters</h1><p>Walk around and note how far the shutter in each grille is open now. Numbers match the ones on the plan.</p>
+    ${list.map((v) => `<label class="noted"><span><b>${esc(v.title || "Supply")}</b><small>${v.width} × ${v.height} in${v.gate ? ` · ${esc(v.gate.name)}` : " · no damper"}</small></span><select data-id="${v.id}">${SHUTTERS.map(([n, l]) => `<option value="${n}" ${String(n) === String(v.shutter ?? "") ? "selected" : ""}>${l}</option>`).join("")}</select></label>`).join("")}
+    <div class="btns"><button class="btn" data-do="shuttersopen">All open</button></div><div class="btns"><button class="btn" data-do="close">Cancel</button><button class="btn go" data-do="shutterssave">Save</button></div>`
+    : `<h1>Shutters</h1><p>Mark your supplies first.</p><div class="btns"><button class="btn" data-do="close">Close</button></div>`);
 }
 const findMark = (id) => S.house.marks.find((m) => m.id === id);
 // Unlocking lasts a couple of minutes, so ask for the PIN again when it has run out, then carry on.
@@ -740,14 +854,14 @@ function switchMarks(list, on) {
   draw();
 }
 function tapMark(id) {
-  if (duct.draft) return;
-  if (plan.venting && id === "furnace") return ductsSheet();
-  if (plan.venting) { const v = S.house.vents.vents.find((q) => q.id === id); if (v) ventSheet(v); return; }
+  if (duct.draft || plan.lot) return;
+  if (plan.show === "vents" && id === "furnace") return ductsSheet();
+  if (plan.show === "vents") { const v = S.house.vents.vents.find((q) => q.id === id); if (v) ventSheet(v); return; }
   const m = findMark(id);
   if (!m) return;
   if (plan.editing) return markSheet(m);
   if (m.state == null) return toast(`${m.name} is offline`);
-  if (m.kind === "camera") { const c = S.cameras.find((x) => x.id === m.entity); if (c) openDoor(0, c); return; }
+  if (m.kind === "camera") { const c = S.cameras.find((x) => x.id === m.entity); if (c) openDoor(0, c); else if (S.doorbell) openDoor(); return; }
   if (m.kind === "speaker") {
     if (["playing", "paused", "buffering"].includes(m.state)) attempt(() => api("PUT", `api/speakers/${m.entity}`, { action: "play_pause" }));
     else toast(`Nothing is playing on ${m.name}`);
@@ -760,12 +874,13 @@ function tapRoom(lights, name) {
   else if (name) toast(`No lights marked in ${name}`);
 }
 function placeMark(x, y) {
-  if (plan.venting) {
+  if (plan.lot) { plan.lot = [...plan.lot, [x, y]]; return draw(); }
+  if (plan.show === "vents") {
     if (duct.draft) return drawTo(x, y);
     if (plan.placing === "furnace") return saveFurnace({ x, y });
     if (!plan.placing) return toast("Choose Add supply or Add return first");
     const supply = plan.placing === "supply", last = S.house.vents.vents.findLast((v) => v.type === plan.placing) || { place: supply ? "floor" : "low", width: supply ? 10 : 20, height: supply ? 4 : 14, pipe: 6 };
-    return ventSheet({ type: plan.placing, place: last.place, width: last.width, height: last.height, pipe: last.pipe, fpm: null, damper: null, floor: plan.floor, x, y });
+    return ventSheet({ type: plan.placing, place: last.place, width: last.width, height: last.height, pipe: last.pipe, fpm: null, shutter: null, damper: null, floor: plan.floor, x, y });
   }
   const d = plan.placing;
   if (!d) return pickDevice();
@@ -778,8 +893,8 @@ function placeMark(x, y) {
 }
 const saveFurnace = (at) => asGrownUp(async () => { if (await attempt(() => api("PUT", "api/house/furnace", at))) { plan.placing = null; if (sheet.open) sheet.close(); toast("Furnace saved"); } refresh(false); });
 function saveMark(id, change) {
-  if (plan.venting && id === "furnace") return saveFurnace(change);
-  if (plan.venting) return sendVent(id, { ...ventBody(S.house.vents.vents.find((v) => v.id === id)), ...change });
+  if (plan.show === "vents" && id === "furnace") return saveFurnace(change);
+  if (plan.show === "vents") return sendVent(id, { ...ventBody(S.house.vents.vents.find((v) => v.id === id)), ...change });
   const { name, kind, floor, x, y } = findMark(id);
   asGrownUp(async () => { if (await attempt(() => api("PUT", `api/house/marks/${id}`, { name, kind, floor, x, y, ...change })) && sheet.open) sheet.close(); refresh(false); });
 }
@@ -1075,18 +1190,11 @@ const VIEWS = {
   },
 
   Plan() {
-    const n = S.house.marks.length, floors = plan.model?.floors || [], here = floors.find((f) => f.id === plan.floor) || floors[0];
     const back = '<button class="btn" data-do="tab" data-tab="House">‹ House</button>';
     if (!S.house.rev) return `<header><h1>3D house</h1>${back}</header><p>Add your house plan to see the rooms in 3D and switch things on from there.</p><div class="btns tools"><button class="btn go" data-do="planfile">Add house plan</button></div>`;
     if (plan.error) return `<header><h1>3D house</h1>${back}</header><p class="warn">${esc(plan.error)}</p>`;
-    if (plan.airflow && plan.model) return airPage(back);
-    if (plan.venting && plan.model) return ventPage();
-    const levels = floors.length > 1 ? floors.map((f) => `<button class="btn" data-do="planfloor" data-id="${esc(f.id)}" aria-pressed="${f === here}">${esc(f.name)}</button>`).join("") : "";
-    const bar = !plan.editing ? `${levels}${levelKey()}${plan.level ? "" : `<button class="btn" data-do="planwalls" aria-pressed="${plan.tall}">Full walls</button>`}<button class="btn" data-do="planhome">Reset view</button><button class="btn" data-do="airflow">Airflow</button><button class="btn" data-do="venting">Heating vents</button><button class="btn" data-do="planedit">Mark devices</button>`
-      : `${levels}<button class="btn go" data-do="planpick">${plan.placing ? "Pick another device" : "Pick a device"}</button><button class="btn" data-do="planfile">Replace plan</button>${levelKey()}<button class="btn" data-do="planhome">Reset view</button><button class="btn" data-do="planedit">Done</button>`;
-    const hint = plan.editing ? plan.placing ? `Now tap where <b>${esc(plan.placing.name)}</b> is.` : "Pick a device, then tap where it is. Drag one to move it, or tap it to change or remove it."
-      : n ? `Tap a device, or a room to switch its lights. ${plan.level ? "Drag to move around" : "Drag to turn"}, scroll or pinch to zoom.` : "Nothing is marked yet. Tap Mark devices to put your lights where they are.";
-    return `<header><h1>3D house</h1>${back}</header><div class="btns tools slim">${bar}</div><p class="muted" role="status">${hint}</p><div id="stage"></div>`;
+    if (!plan.model) return `<header><h1>3D house</h1>${back}</header><p class="muted" role="status">Opening your house…</p><div id="stage"></div>`;
+    return { air: airPage, vents: ventPage, lights: lightsPage }[plan.show]();
   },
 
   Photos() {
@@ -1434,13 +1542,38 @@ function goTo(path) {  // move Home Assistant itself to another sidebar page
 // ---- taps -------------------------------------------------------------------
 const findJob = (id) => S.upkeep.jobs.find((j) => j.id === id);
 const ACT = {
-  tab: (d) => { tab = d.tab; plan.editing = plan.airflow = plan.venting = false; plan.placing = duct.draft = null; choosing = false; picked.clear(); history.replaceState(null, "", "#" + tab); scrollTo(0, 0); draw(); if (tab === "Calendar") refresh(); },
+  tab: (d) => { tab = d.tab; plan.editing = false; plan.show = "lights"; plan.placing = plan.lot = duct.draft = null; choosing = false; picked.clear(); history.replaceState(null, "", "#" + tab); scrollTo(0, 0); draw(); if (tab === "Calendar") refresh(); },
   close: () => sheet.close(),
   watch: () => openDoor(),
   cam: (d) => openDoor(0, S.cameras.find((c) => c.id === d.id)),
   closedoor: closeDoor,
-  airflow: () => { plan.airflow = !plan.airflow; if (plan.model) draw(); },
-  venting: () => { plan.venting = !plan.venting; plan.editing = false; plan.placing = duct.draft = null; if (plan.model) draw(); },
+  planshow: (d) => { plan.show = d.view === "warm" ? "air" : d.view; air.warm = d.view === "warm"; draw(); },
+  planwide: () => { plan.wide = !plan.wide; draw(); },
+  planmark: (d) => tapMark(d.id),
+  shutter: (d) => shutterSheet(d.id),
+  shutters: shuttersSheet,
+  shutterset: (d) => sendShutters({ [d.id]: +d.n }),
+  shuttersopen: () => sheet.querySelectorAll(".noted select").forEach((s) => { s.value = "100"; }),
+  shutterssave: () => sendShutters(Object.fromEntries([...sheet.querySelectorAll(".noted select")].map((s) => [s.dataset.id, s.value ? +s.value : null]))),
+  yard: yardSheet,
+  satellite: satelliteSheet,
+  satelliteget: (d) => asGrownUp(async () => {
+    if (sheet.open) sheet.close();
+    toast("Getting the picture. This can take half a minute…", true);
+    if (await attempt(() => api("POST", "api/house/yard/satellite", { feet: +d.n }))) { toast("Picture added"); await refresh(false); yardLine(); }
+  }),
+  lotdraw: () => { sheet.close(); plan.placing = null; plan.lot = []; plan.wide = true; draw(); },
+  lotundo: () => { plan.lot = plan.lot.slice(0, -1); draw(); },
+  lotcancel: () => { plan.lot = null; draw(); },
+  lotdone: () => saveLot(plan.lot),
+  lotremove: () => saveLot(null),
+  yardpick: () => asGrownUp(() => { if (sheet.open) sheet.close(); $("#yardfile").click(); }),
+  yardline: yardLine,
+  yardtap: (d, b, e) => { const r = $(".yardpic img", sheet).getBoundingClientRect(); if (lining.at.length < 2) lining.at.push([(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]); lineUp(); },
+  yardundo: () => { lining.at.pop(); lineUp(); },
+  yardzoom: (d) => { lining.zoom = Math.max(1, Math.min(6, lining.zoom * (+d.n > 0 ? 1.5 : 1 / 1.5))); if (lining.zoom < 1.05) lining.zoom = 1; lineUp(); },
+  yardsave: () => { const at = lining.at.map((p) => p.map((n) => Math.max(0, Math.min(1, n)))), to = farCorners().best; asGrownUp(async () => { if (await attempt(() => api("PUT", "api/house/yard/place", { at, to }))) { if (sheet.open) sheet.close(); plan.wide = true; toast("Your property is on the plan"); } refresh(false); }); },
+  yardremove: () => asGrownUp(async () => { if (await attempt(() => api("DELETE", "api/house/yard"))) { if (sheet.open) sheet.close(); toast("Yard picture removed"); } refresh(false); }),
   ventadd: (d) => { plan.placing = d.type; draw(); },
   ducts: ductsSheet,
   ductdraw: (d) => { sheet.close(); duct.draft = d.type === "furnace" ? null : { type: d.type, points: [] }; plan.placing = d.type === "furnace" ? "furnace" : null; if (!plan.editing) ACT.planedit(); draw(); },
@@ -1464,7 +1597,6 @@ const ACT = {
   airvent: (d) => { turnVent(+d.id); spaceSheet(+d.i); },
   airfan: (d) => { air.fans.has(+d.i) ? air.fans.delete(+d.i) : air.fans.add(+d.i); draw(); spaceSheet(+d.i); },
   airwind: windSheet,
-  airwarm: (d) => { air.warm = Boolean(d.on); draw(); },
   airsystem: () => { const list = ["heat", "cool", "off"]; air.system = list[(list.indexOf(airNow().mode) + 1) % 3]; draw(); },
   airout: (d) => { air.outside = Math.max(-40, Math.min(120, Math.round(airNow().outside / 5) * 5 + +d.n)); draw(); windSheet(); },
   airglass: (d) => glassSheet(d.room),
@@ -1557,7 +1689,8 @@ const ACT = {
     show(on ? "on" : "off");
     attempt(() => api("PUT", `api/lights/${d.id}`, { on })).then((ok) => { if (!ok) show(before); });
   },
-  exitnight: () => { touched = Date.now(); wake(); draw(); },
+  slide: (d) => nextSlide(+d.n),
+  exitidle: () => { touched = Date.now(); wake(); draw(); },
   play: (d) => attempt(() => api("PUT", `api/speakers/${d.id}`, { action: "play_pause" })),
   volume: (d) => {
     const s = S.speakers.find((x) => x.id === d.id);
@@ -1636,7 +1769,7 @@ const ACT = {
 };
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-do]");
-  if (b && !b.disabled) ACT[b.dataset.do](b.dataset, b);
+  if (b && !b.disabled) ACT[b.dataset.do](b.dataset, b, e);
 });
 document.addEventListener("keydown", (e) => {
   if (!sheet.open || !$(".pad", sheet)) return;
@@ -1654,6 +1787,18 @@ $("#planfile").addEventListener("change", async (e) => {
     return api("PUT", "api/house", body);
   });
   if (out) { plan.error = ""; toast("House plan added"); refresh(false); }
+});
+$("#yardfile").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  toast("Adding the picture…", true);
+  const out = await attempt(async () => {
+    const r = await fetch("api/house/yard", { method: "PUT", headers: { "Content-Type": "image/jpeg" }, body: await shrink(file) });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "The picture couldn't be saved.");
+    return r.json();
+  });
+  if (out) { toast("Picture added"); await refresh(false); yardLine(); }
 });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 setInterval(() => { if (!document.hidden) refresh(); }, 60000);

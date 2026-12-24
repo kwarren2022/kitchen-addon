@@ -22,6 +22,7 @@ def start(ports=(8099, 8100, 8101), **options):
     (tmp / "options.json").write_text(json.dumps({**fake_ha.OPTIONS, "kitchen_list_url": f"http://127.0.0.1:{kitchen_port}", **options}))
     env = {**os.environ, "SUPERVISOR_TOKEN": "", "PYTHONDONTWRITEBYTECODE": "1", "DATA_DIR": str(tmp)}
     panel_env = {**env, "SUPERVISOR_TOKEN": "test-token", "OPTIONS_FILE": str(tmp / "options.json"), "ALLOW_DIRECT": "1",
+                 "AERIAL_URL": os.environ.get("AERIAL_URL", f"http://127.0.0.1:{ha_port}/aerial"),
                  "HA_API_URL": f"http://127.0.0.1:{ha_port}/api", "HA_WS_URL": f"ws://127.0.0.1:{ha_port}/api/websocket"}
 
     def serve(folder, target, p, e):

@@ -12,6 +12,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+from .photos import smaller
+
 log = logging.getLogger("family.house")
 
 Number = Annotated[float, Field(ge=-1e5, le=1e5, allow_inf_nan=False)]
@@ -97,7 +99,20 @@ class House:
         except FileNotFoundError:
             pass
         except (OSError, ValueError, TypeError) as exc:
-            log.error("Couldn't read the kinds of window (%s). Set them again in Airflow.", exc)
+            log.error("Couldn't read the kinds of window (%s). Set them again under Temperatures.", exc)
+        # A picture of the property from above, and two spots in it that are known on the plan.
+        self.yard_file, self.yard_info = folder / "house-yard.jpg", folder / "house-yard.json"
+        self.yard: dict | None = None
+        try:
+            if self.yard_file.exists():
+                self.yard = json.loads(self.yard_info.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            log.error("Couldn't read the yard picture (%s). Add it again.", exc)
+        self.lot_file = folder / "house-lot.json"  # corners of the property line
+        try:
+            self.lot = json.loads(self.lot_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.lot = None
         self.marks: list[dict] = []
         try:
             self.marks = json.loads(self.marks_file.read_text(encoding="utf-8"))
@@ -150,12 +165,42 @@ class House:
         if vent is None or new["fpm"] != vent["fpm"] or new["damper"] != vent["damper"]:
             damper = self.find_damper(new["damper"]) if new["damper"] else None
             new["fpm_at"] = damper["open"] if damper else 100  # a reading only means something with where the damper was
+            new["shutter_at"] = 100 if new["shutter"] is None else new["shutter"]
         if vent is None:
             vent = {"id": uuid.uuid4().hex[:12]}
             self.vents["vents"].append(vent)
         vent.update(new)
         self.save_vents()
         return vent
+
+    def set_shutters(self, positions: dict[str, int | None]) -> None:
+        for vent in self.vents["vents"]:
+            if vent["id"] in positions:
+                vent["shutter"] = positions[vent["id"]]
+        self.save_vents()
+
+    def set_yard(self, data: bytes) -> dict:
+        """Keeps a smaller copy. It isn't shown until place_yard says where it goes."""
+        img, icc = smaller(data)
+        part = self.yard_file.with_suffix(".part")
+        img.save(part, "JPEG", quality=85, icc_profile=icc)
+        part.replace(self.yard_file)
+        self.yard = {"rev": int(time.time() * 1000), "ratio": img.width / img.height, "at": None, "to": None}
+        self._write(self.yard_info, json.dumps(self.yard))
+        return self.yard
+
+    def place_yard(self, at: list, to: list) -> None:
+        self.yard |= {"at": at, "to": to}
+        self._write(self.yard_info, json.dumps(self.yard))
+
+    def remove_yard(self) -> None:
+        for file in (self.yard_file, self.yard_info):
+            file.unlink(missing_ok=True)
+        self.yard = None
+
+    def set_lot(self, points: list | None) -> None:
+        self._write(self.lot_file, json.dumps(points))
+        self.lot = points
 
     def put_duct(self, duct: dict | None, new: dict) -> dict:
         if duct is None:

@@ -20,6 +20,20 @@ class NotAPhoto(ValueError):
     pass
 
 
+def smaller(data: bytes) -> tuple[Image.Image, bytes | None]:
+    """The picture the right way up, at most LONG_EDGE long, and its color profile. Nothing else in the file is kept."""
+    try:
+        img = Image.open(io.BytesIO(data))
+        icc = img.info.get("icc_profile")
+        img.draft("RGB", (LONG_EDGE, LONG_EDGE))
+        img = ImageOps.exif_transpose(img).convert("RGB")
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise NotAPhoto from exc
+    img.thumbnail((LONG_EDGE, LONG_EDGE))
+    img.info.clear()
+    return img, icc
+
+
 class Photos:
     def __init__(self):
         self.ids = sorted(p.stem for p in FOLDER.glob("*.jpg") if NAME.fullmatch(p.stem))
@@ -44,15 +58,7 @@ class Photos:
         digest = hashlib.sha256(data).hexdigest()[:16]
         if any(i.endswith(digest) for i in self.ids):
             return False
-        try:
-            img = Image.open(io.BytesIO(data))
-            icc = img.info.get("icc_profile")
-            img.draft("RGB", (LONG_EDGE, LONG_EDGE))
-            img = ImageOps.exif_transpose(img).convert("RGB")
-        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
-            raise NotAPhoto from exc
-        img.thumbnail((LONG_EDGE, LONG_EDGE))
-        img.info.clear()
+        img, icc = smaller(data)
         photo_id = f"{int(time.time() * 1000):013d}-{digest}"
         FOLDER.mkdir(parents=True, exist_ok=True)
         ImageOps.fit(img, (TILE, TILE)).save(FOLDER / f"{photo_id}.webp", "WEBP", quality=78, icc_profile=icc)

@@ -174,6 +174,11 @@ html:has(#idle:not([hidden])) { overflow: hidden; }  /* no bright scroll bar in 
 #idle .clock small { color: inherit; font-size: 40px; }
 #idle.photos .clock { font-size: min(18vw, 96px); }
 #idle.photos .clock small { font-size: 26px; }
+#idle[data-quick] .slide { transition-duration: .25s; }
+#idle.photos { touch-action: none; user-select: none; -webkit-user-select: none; }
+#idle.photos .keys { position: absolute; right: 48px; bottom: 40px; margin: 0; flex-wrap: nowrap; }
+#idle.photos .keys button { min-width: 64px; min-height: 64px; padding: 0 20px; border: 0; background: #000a; color: #fff; font-size: 30px; line-height: 1; }
+#idle.photos .keys .out { font-size: 22px; }
 #idle.night { background: #000; color: #a3522e; }
 #idle.night .clock { font-size: min(26vw, 34vh, 260px); }
 #idle .keys { position: relative; z-index: 1; display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; margin-top: 14px; }
@@ -196,6 +201,8 @@ html:has(#idle:not([hidden])) { overflow: hidden; }  /* no bright scroll bar in 
   background: #22362e; color: #fff; border: 3px solid #fff; box-shadow: 0 2px 6px #0006;
 }
 .spot svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.wide .spot .ball { width: 36px; height: 36px; font-size: 13px; }
+.wide .spot svg { width: 19px; height: 19px; }
 .spot.on .ball { background: var(--sticker); color: var(--sticker-ink); }
 .spot.gone .ball { background: #78827d; }
 .spot .tag { position: absolute; top: 100%; margin-top: 2px; padding: 1px 7px; border-radius: 6px; background: #22362ee6; color: #fff; font-size: 13px; font-weight: 700; white-space: nowrap; }
@@ -208,6 +215,24 @@ html:has(#idle:not([hidden])) { overflow: hidden; }  /* no bright scroll bar in 
 .vent.on { background: #14608a; border-color: #fff; color: #fff; }
 .vent svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
 .airview { display: grid; gap: 20px; }
+.airview h2.gap:first-of-type { margin-top: 0; }
+.views { display: flex; gap: 4px; margin: 0 0 12px; padding: 4px; border-radius: 14px; background: var(--surface); }
+.views button { flex: 1; min-height: 44px; padding: 0 6px; border-radius: 10px; text-align: center; font-weight: 700; color: var(--muted); }
+.views button[aria-pressed=true] { background: var(--sign); color: var(--sign-ink); }
+.noted { display: flex; align-items: center; gap: 12px; }
+.noted span { flex: 1; min-width: 0; display: grid; }
+.noted select { width: 150px; margin: 0; }
+.twin { display: flex; gap: 14px; align-items: center; }
+.twin p { flex: 1; margin: 0; }
+.mini { width: 150px; flex: none; }
+.mini path { fill: currentColor; fill-rule: evenodd; }
+.mini circle { fill: #78827d; }
+.mini .now circle { fill: #b3401c; }
+.mini text { fill: #fff; font-size: 64px; font-weight: 700; text-anchor: middle; }
+.yardpic { max-height: 52dvh; margin-top: 12px; overflow: auto; border-radius: 12px; background: var(--surface); }
+.yardpic > div { position: relative; }
+.yardpic img { display: block; width: 100%; cursor: crosshair; }
+.yardpic i { position: absolute; width: 26px; height: 26px; margin: -13px; border-radius: 50%; display: grid; place-items: center; font: 700 14px/1 system-ui; background: #b3401c99; color: #fff; border: 2px solid #fff; pointer-events: none; }
 .airbar { display: block; height: 8px; margin-top: 5px; border-radius: 4px; background: var(--line); overflow: hidden; }
 .airbar i { display: block; height: 100%; border-radius: 4px; background: #2f8fc0; }
 .airbar.some i { background: #c99a1c; }
@@ -217,9 +242,9 @@ html:has(#idle:not([hidden])) { overflow: hidden; }  /* no bright scroll bar in 
 .btns.wrap { flex-wrap: wrap; }
 .compass { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .compass .btn { padding: 0; text-align: center; }
-@media (min-width: 1000px) { .airview { grid-template-columns: 1fr 320px; } .airview section { max-height: calc(100dvh / var(--z) - 230px); overflow-y: auto; } }
-@media (min-width: 720px) { .airview.lower #stage { height: calc(100dvh / var(--z) - 300px); } }
-@media (min-width: 1000px) { .airview.lower section { max-height: calc(100dvh / var(--z) - 300px); } }
+@media (min-width: 1000px) { .airview { grid-template-columns: 1fr 320px; } .airview section { overflow-y: auto; } }
+@media (min-width: 720px) { .airview #stage { height: calc(100dvh / var(--z) - 240px); } }
+@media (min-width: 1000px) { .airview section { max-height: calc(100dvh / var(--z) - 240px); } }
 .spot.supply .ball { background: #a3471c; }
 .spot.furnace .ball { background: #6b2f8a; }
 .spot.return .ball { background: #14608a; }
@@ -229,7 +254,10 @@ html:has(#idle:not([hidden])) { overflow: hidden; }  /* no bright scroll bar in 
 .laying .spot { pointer-events: none; }
 .laying .spot:not(.furnace) { opacity: .4; }
 @media (max-width: 719px) {
-  #stage { height: calc(100dvh / var(--z) - 350px); }
+  #stage { height: calc(100dvh / var(--z) - 390px); }
+  .views button { padding: 0 3px; font-size: 14px; }
+  #idle.photos { padding: 28px 22px; }
+  #idle.photos .keys { position: relative; right: auto; bottom: auto; justify-content: flex-start; }
   .slim { gap: 6px; }
   .slim .btn { padding: 0 11px; font-size: 15px; }
   .spot .ball { width: 40px; height: 40px; }
@@ -385,9 +413,8 @@ input:not([type=checkbox]), select, textarea {
 .wall .two:not(.three) { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
 .wall nav button { min-height: 88px; }
 .wall #stage { zoom: calc(1 / var(--z)); height: calc(100dvh - 186px * var(--z)); }  /* the 3D view measures in screen pixels */
-.wall .airview.lower #stage { height: calc(100dvh - 256px * var(--z)); }
-.wall .airview section { max-height: calc(100dvh / var(--z) - 186px); }
-.wall .airview.lower section { max-height: calc(100dvh / var(--z) - 256px); }
+.wall .airview #stage { height: calc(100dvh - 256px * var(--z)); }
+.wall .airview section { max-height: calc(100dvh / var(--z) - 256px); }
 .wall .roomname { font-size: calc(14px * var(--z)); }
 .wall .spot .tag { font-size: calc(13px * var(--z)); }
 

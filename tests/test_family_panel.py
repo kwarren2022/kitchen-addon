@@ -1,4 +1,5 @@
 """Family Panel against a pretend Home Assistant and the real Kitchen List. Run with: pytest tests"""
+import io
 import shutil
 import socket
 import subprocess
@@ -9,6 +10,7 @@ from datetime import date, timedelta
 
 import httpx
 import pytest
+from PIL import Image
 
 import fake_ha
 import run_panel
@@ -508,11 +510,12 @@ def test_house_plan_and_marks(env):
     assert env.put("/api/house", content=b" " * 3_000_001).status_code == 413
     rev = env.put("/api/house", json=PLAN).raise_for_status().json()["rev"]
     assert env.get("/api/state").json()["house"] == {"rev": rev, "front": None, "vents": {"vents": [], "dampers": [], "tons": 3, "furnace": None, "ducts": []},
-                                                      "windows": {"glass": None, "seal": None, "rooms": {}}, "marks": []}
+                                                      "windows": {"glass": None, "seal": None, "rooms": {}}, "yard": None, "lot": None, "marks": []}
     assert env.get(f"/api/house?v={rev}").json()["floors"][0]["rooms"][0]["name"] == "Den"
 
     found = {d["entity"]: d["kind"] for d in env.get("/api/house/devices").json()["devices"]}
     assert found["switch.gazebo"] == "light" and found["switch.secret"] == "plug" and found["sensor.playroom"] == "temperature"
+    assert found["camera.door"] == "camera"  # the doorbell can go on it too
     assert "camera.secret" not in found and not any(e.startswith(("input_", "automation.", "person.")) for e in found)
     for bad, code in (({"entity": "switch.nope"}, 404), ({"entity": "camera.secret", "kind": "camera"}, 404),
                       ({"entity": "input_boolean.parent_mode"}, 400), ({"kind": "speaker"}, 400), ({"name": ""}, 422)):
@@ -577,6 +580,57 @@ def test_vents_and_dampers(env):
         env.delete(f"/api/house/vents/{vent['id']}").raise_for_status()
     assert env.get("/api/state").json()["house"]["vents"]["dampers"] == []  # gone with its last vent
     assert env.delete(url).status_code == 404
+
+
+def test_shutters(env):
+    assert env.put("/api/house/shutters", json={"positions": {"x": 50}}).status_code == 403
+    unlock(env)
+    vent = env.post("/api/house/vents", json={**VENT, "fpm": 400, "shutter": 50}).raise_for_status().json()
+    assert (vent["shutter"], vent["shutter_at"]) == (50, 50)
+    for bad, code in (({}, 422), ({vent["id"]: 40}, 422), ({vent["id"]: 25, "nope": 25}, 404)):
+        assert env.put("/api/house/shutters", json={"positions": bad}).status_code == code
+    env.put("/api/house/shutters", json={"positions": {vent["id"]: 100}}).raise_for_status()
+    now = env.get("/api/state").json()["house"]["vents"]["vents"][0]
+    assert (now["shutter"], now["shutter_at"]) == (100, 50)  # the reading keeps where the shutter was
+    env.put("/api/house/shutters", json={"positions": {vent["id"]: None}}).raise_for_status()
+    env.delete(f"/api/house/vents/{vent['id']}").raise_for_status()
+
+
+def test_yard_picture(env):
+    out = io.BytesIO()
+    Image.new("RGB", (3000, 1500), "#557755").save(out, "PNG")
+    place = {"at": [[0.4, 0.5], [0.6, 0.5]], "to": [[0, 0], [120, 0]]}
+    for call in (env.put("/api/house/yard", content=out.getvalue()), env.put("/api/house/yard/place", json=place), env.delete("/api/house/yard")):
+        assert call.status_code == 403
+    unlock(env)
+    assert env.get("/api/house/yard").status_code == env.put("/api/house/yard/place", json=place).status_code == 404
+    assert env.put("/api/house/yard", content=b"not a picture").status_code == 415
+    made = env.put("/api/house/yard", content=out.getvalue()).raise_for_status().json()
+    assert made["ratio"] == 2 and made["at"] is None
+    with Image.open(io.BytesIO(env.get(f"/api/house/yard?v={made['rev']}").raise_for_status().content)) as img:
+        assert img.format == "JPEG" and img.size == (2048, 1024)
+    for bad in ({"at": [[0.4, 0.5], [0.4, 0.5]]}, {"at": [[2, 0], [0, 0]]}, {"to": [[0, 0], [1, 0]]}):
+        assert env.put("/api/house/yard/place", json={**place, **bad}).status_code == 422, bad
+    env.put("/api/house/yard/place", json=place).raise_for_status()
+    assert env.get("/api/state").json()["house"]["yard"] == {**made, **place}
+    env.delete("/api/house/yard").raise_for_status()
+    assert env.get("/api/state").json()["house"]["yard"] is None
+
+
+def test_satellite_and_property_line(env):
+    lot = [[-100, -100], [500, -100], [500, 600]]
+    for call in (env.post("/api/house/yard/satellite", json={"feet": 600}), env.put("/api/house/lot", json={"points": lot})):
+        assert call.status_code == 403
+    unlock(env)
+    assert env.post("/api/house/yard/satellite", json={"feet": 5000}).status_code == 422
+    made = env.post("/api/house/yard/satellite", json={"feet": 600}).raise_for_status().json()
+    assert abs(made["ratio"] - 4 / 3) < 0.01 and made["at"] is None
+    assert env.put("/api/house/lot", json={"points": lot[:2]}).status_code == 422
+    env.put("/api/house/lot", json={"points": lot}).raise_for_status()
+    assert env.get("/api/state").json()["house"]["lot"] == lot
+    env.put("/api/house/lot", json={"points": None}).raise_for_status()
+    env.delete("/api/house/yard").raise_for_status()
+    assert env.get("/api/state").json()["house"]["lot"] is None
 
 
 def test_furnace_and_ducts(env):

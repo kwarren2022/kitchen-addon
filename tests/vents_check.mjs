@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const load = (f) => import("data:text/javascript;base64," + readFileSync(new URL("../family_panel/panel/static/" + f, import.meta.url)).toString("base64"));
-const { balance, roomAt } = await load("vents.js"), { survey, solve, field } = await load("air.js");
+const { balance, roomAt, placeOf } = await load("vents.js"), { survey, solve, field } = await load("air.js");
 
 const box = (x1, y1, x2, y2) => ({ outer: [[x1, y1], [x2, y1], [x2, y2], [x1, y2]], holes: [] });
 const floor = {
@@ -52,6 +52,18 @@ const metered = balance(model, { vents: [vent("1", 60, { fpm: 300 }), vent("2", 
 assert.ok(Math.abs(metered.rooms[1].flow - 125) < 2, "readings still win");
 const big = run([vent("1", 60, { width: 14, height: 8, pipe: 5 }), vent("2", 240, { width: 8, height: 4, pipe: 5 })]);
 assert.ok(big.rooms[0].flow < big.rooms[1].flow * 1.15, "the pipe decides, not the grille");
+
+// Shutters: a pipe without a damper gets its advice from the shutter; one with its own damper keeps the shutter open.
+const both = run([vent("1", 60, { shutter: 50 }), vent("2", 240, { shutter: 100 })]);
+assert.ok(both.rooms[0].flow < both.rooms[1].flow - 100 && both.shutters[0].try === 100 && both.shutters[1].try === 100, "a half-shut grille gets less, and is opened");
+const three = run([vent("1", 60, { shutter: 100 }), vent("2", 100, { shutter: 100 }), vent("3", 130, { shutter: 100 }), vent("4", 240, { shutter: 100 })]);
+assert.ok(three.shutters.slice(0, 3).some((d) => d.try < 100) && three.shutters[3].try === 100);
+assert.deepEqual(three.vents.map((v) => v.title), ["West 1", "West 2", "West 3", "East"]);
+const pair = run([vent("1", 60, { damper: "a", shutter: 50 }), vent("2", 100, { damper: "b", shutter: 100 }), vent("4", 240)], dampers());
+assert.ok(pair.shutters.every((d) => d.wide && d.try === 100) && pair.dampers.some((d) => d.try < 100));
+const was = run([vent("1", 60, { fpm: 300, shutter_at: 50, shutter: 100 }), vent("2", 240, { fpm: 300 })]);
+assert.ok(was.rooms[0].flow > was.rooms[1].flow * 1.2, "a reading counts with the shutter where it was then");
+assert.deepEqual([placeOf(floor, 60, 60), placeOf(floor, 3, 10), placeOf(floor, 400, 60)], ["West", "", null]);
 
 // The picture: air blown in on the west side is drawn back on the east side.
 const map = survey(floor), open = new Set([1]);

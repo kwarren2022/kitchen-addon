@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.13.0
+- 3D house is one page now. Switch between Devices, Fresh air, Temperatures and Vents at the top, and the picture stays where it is. Airflow and Heating vents no longer have pages of their own.
+- Whole property: zoom out to the yard, so outside lights, cameras and the doorbell can be marked and seen where they are. The normal view now makes room for devices just outside the walls.
+- Yard picture: put a picture of your property from above under the house (Mark devices > Yard and property line). Get one from the U.S. Geological Survey, or choose your own. Tap two corners of the house in it and it lines up by itself. It stays on your Home Assistant.
+- Property line: tap the corners of your property to draw it on the plan. Whole property then zooms to fit it.
+- Show photos on Today starts the slideshow. Swipe, or use the arrows, to move through the photos and back.
+- The slideshow stays up until you tap Exit in the corner, so a stray touch no longer closes it.
+- Shutters: note how far the shutter in each grille is open (Vents > Note the shutters). They count in the estimate, and rooms whose pipes have no damper now get advice too.
+- Every marked device is listed beside the picture, inside and outside, with a switch.
+
 ## 0.12.0
 - Dinner tonight: open a recipe and tap Make this tonight. The other recipes are hidden for the rest of the day, and Change brings them back up.
 - Give a recipe any day in the next week. Recipes with a day come first in the list, and each takes over as Dinner tonight when its day comes. Recipes without a day stay in the list.
