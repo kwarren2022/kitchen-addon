@@ -145,6 +145,10 @@ span.btn { display: inline-flex; align-items: center; }
 .home > span { display: flex; align-items: center; gap: 8px; font-weight: 700; }
 .home .dot { width: 28px; height: 28px; font-size: 12px; }
 .home .away .dot { opacity: .45; }
+.side { display: grid; gap: 10px; }
+.quick { display: flex; gap: 8px; }
+.quick button { flex: 1; min-height: 64px; min-width: 70px; padding: 6px 3px; border-radius: 14px; background: var(--surface); color: var(--ink); text-align: center; font-size: 14px; font-weight: 700; line-height: 1.2; white-space: nowrap; }
+.quick svg { display: block; width: 26px; height: 26px; margin: 0 auto 3px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .next {
   display: flex; align-items: center; gap: 16px; width: 100%; min-height: 104px; padding: 16px 20px; margin-bottom: 18px;
   border-radius: 16px; background: var(--c); color: #fff;
@@ -167,8 +171,7 @@ html:has(#idle:not([hidden])) { overflow: hidden; }  /* no bright scroll bar in 
 #idle .slide.show { opacity: 1; }
 #idle .slide img { flex: 1; min-width: 0; width: 0; height: 100%; object-position: 50% 35%; }
 #idle.photos { background: #000; color: #fff; place-content: end start; text-align: left; padding: 40px 48px; font-size: 22px; }
-#idle.photos::after { content: ""; position: absolute; inset: 35% 0 0; background: linear-gradient(#0000, #0009 45%, #000c); }
-#idle.photos .info { position: relative; z-index: 1; }
+#idle.photos .info { position: relative; z-index: 1; text-shadow: 0 0 2px #000, 0 0 2px #000, 0 0 4px #000, 0 1px 10px #000a; }  /* readable on a bright photo without shading it */
 #idle.photos .date { margin-top: 14px; }
 #idle .clock { display: block; font-size: min(26vw, 260px); }
 #idle .clock small { color: inherit; font-size: 40px; }
@@ -381,7 +384,9 @@ input:not([type=checkbox]), select, textarea {
 @media (min-width: 720px) {
   .clock { display: block; }
   .band { grid-template-columns: auto minmax(0, 1fr); }
-  .home { grid-column: 1 / -1; }
+  .side { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+  .quick { margin-left: auto; }
+  .quick button { min-width: 96px; }
   .hours div:nth-child(n+7) { display: block; }
   .two { grid-template-columns: 1fr 1fr; }
   nav { inset: 0 auto 0 0; width: 92px; flex-direction: column; border: 0; border-right: 1px solid var(--line); padding-top: 18px; }
@@ -396,8 +401,10 @@ input:not([type=checkbox]), select, textarea {
   #toast { bottom: 24px; }
 }
 @media (min-width: 1050px) {
-  .band { grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px 44px; }
-  .home { grid-column: auto; display: grid; }
+  .band { grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px 28px; }
+  .side { grid-column: auto; display: grid; gap: 8px; }
+  .quick { margin: 0; }
+  .quick button { min-width: 70px; }
   .three { grid-template-columns: 1.2fr 1fr 1fr; }
   .calw { grid-template-columns: 2fr 1fr; }
 }
@@ -418,13 +425,16 @@ input:not([type=checkbox]), select, textarea {
 .wall .roomname { font-size: calc(14px * var(--z)); }
 .wall .spot .tag { font-size: calc(13px * var(--z)); }
 
-.wall .band { grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px 40px; margin-bottom: 16px; align-items: center; }
+.wall .band { grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px 28px; margin-bottom: 16px; align-items: center; }
 .wall .band .clock { font-size: 68px; }
 .wall .band h1 { font-size: 24px; margin-top: 10px; }
-.wall .sky { display: flex; align-items: center; gap: 28px; }
+.wall .sky { display: flex; align-items: center; gap: 20px; }
+.wall .hours div:nth-child(n+7) { display: none; }
 .wall .sky .hours { flex: 1; margin: 0; }
 .wall .sky .wx-now strong { font-size: 44px; }
-.wall .band .home { grid-column: auto; display: grid; }
+.wall .side { grid-column: auto; display: grid; gap: 8px; }
+.wall .quick { margin: 0; }
+.wall .quick button { min-width: 70px; }
 .wall #view > .board {
   flex: 1; min-height: 0; display: grid; gap: 24px;
   grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.2fr) minmax(0, .95fr); grid-template-rows: minmax(0, 1fr);

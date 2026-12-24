@@ -214,13 +214,24 @@ const houseNow = () => {  // "2026-12-22T15:21" on the house's clock
 };
 const minutesTo = (t) => Math.round((Date.parse(t.slice(0, 16) + "Z") - Date.parse(houseNow() + "Z")) / 60000);
 const bigClock = () => { const [t, half] = clock(houseNow()).split(" "); return `<div class="clock">${t}<small>${half}</small></div>`; };
+const QUICK = {  // icons for the shortcuts on Today
+  house: "M12 2.5l8.5 4.8v9.4L12 21.5l-8.5-4.8V7.3zM3.5 7.3L12 12l8.5-4.7M12 12v9.5",
+  kitchen: "M4 10.5h16V16a4 4 0 01-4 4H8a4 4 0 01-4-4zM1.5 12.5H4M20 12.5h2.5M9 7.5c0-2 1.5-2 1.5-4M14 7.5c0-2 1.5-2 1.5-4",
+  photos: "M3 5h18v14H3zM3 16l5-5 4 4 3-3 6 5M16 9h.01",
+};
+function shortcuts() {
+  const key = (icon, name, act) => `<button data-do="${act}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${QUICK[icon]}"/></svg>${name}</button>`;
+  const keys = [S.house.rev ? key("house", "3D house", 'tab" data-tab="Plan') : "", S.kitchen_panel ? key("kitchen", "Kitchen", 'kitchen" data-page="recipes') : "",
+    S.photos.count ? key("photos", "Photos", "slideshow") : ""].join("");
+  return keys && `<div class="quick">${keys}</div>`;
+}
 function band() {
   const w = S.weather, high = sky?.high != null ? `High ${degrees(sky.high)}` : "", low = sky?.low != null ? `${high ? ", low" : "Low"} ${degrees(sky.low)}` : "", range = high + low;
   const hour = (h) => `${h % 12 || 12} ${h < 12 ? "AM" : "PM"}`;
   return `<div class="band"><div>${bigClock()}<h1>${longDay(S.today)}</h1></div>
     ${w ? `<div class="sky"><div class="wx-now">${skyIcon(w.state)}<strong>${degrees(w.temp)}</strong><span>${esc(WEATHER[w.state] || w.state)}<small style="display:block">${range}</small></span></div>
       ${sky?.hours.length ? `<div class="hours">${sky.hours.map((h, i) => `<div>${i ? hour(h.hour) : "Now"}${skyIcon(h.state)}<b>${degrees(h.temp)}</b>${h.rain >= 20 ? `${h.rain}%` : ""}</div>`).join("")}</div>` : ""}</div>` : "<div></div>"}
-    ${S.home.length || S.photos.count ? `<div class="home">${S.home.map((p) => `<span class="${p.state === "home" ? "" : "away"}">${dot(p.name)}<span>${esc(p.name)} <small>${p.state === "home" ? "Home" : p.state == null ? "Unknown" : p.state === "not_home" ? "Away" : esc(p.state)}</small></span></span>`).join("")}${S.photos.count ? '<button class="btn" data-do="slideshow">Show photos</button>' : ""}</div>` : ""}</div>`;
+    <div class="side">${S.home.length ? `<div class="home">${S.home.map((p) => `<span class="${p.state === "home" ? "" : "away"}">${dot(p.name)}<span>${esc(p.name)} <small>${p.state === "home" ? "Home" : p.state == null ? "Unknown" : p.state === "not_home" ? "Away" : esc(p.state)}</small></span></span>`).join("")}</div>` : ""}${shortcuts()}</div></div>`;
 }
 const upcoming = (events) => events.filter((e) => !e.all_day && minutesTo(e.end) > 0)[0];
 function nextUp(events) {
@@ -1222,7 +1233,7 @@ function mealsView() {
     : byDay().map((r) => mealRow(r)).join("");
   const some = meals.some.slice(0, wall ? 8 : 4);
   return `${mealsError ? `<p class="warn">${esc(mealsError)}</p>` : ""}<div data-fit>${rows || '<p class="muted">Nothing picked yet. Tap Want to cook on a recipe in Kitchen List.</p>'}</div><button class="more" data-do="meals" hidden></button>
-    <${S.kitchen_panel ? 'button data-do="kitchen"' : "div"} class="row"><span class="grow"><b>${esc(meals.list_name)}</b><small>${meals.to_buy ? `${meals.to_buy} to buy: ${esc(some.join(", "))}${meals.to_buy > some.length ? "…" : ""}` : "Nothing to buy"}</small></span>${S.kitchen_panel ? "<b>Open ›</b>" : ""}</${S.kitchen_panel ? "button" : "div"}>`;
+    <${S.kitchen_panel ? 'button data-do="kitchen" data-page="list"' : "div"} class="row"><span class="grow"><b>${esc(meals.list_name)}</b><small>${meals.to_buy ? `${meals.to_buy} to buy: ${esc(some.join(", "))}${meals.to_buy > some.length ? "…" : ""}` : "Nothing to buy"}</small></span>${S.kitchen_panel ? "<b>Open ›</b>" : ""}</${S.kitchen_panel ? "button" : "div"}>`;
 }
 
 // Which photos are picked stays out of the page's HTML, so picking one doesn't rebuild every picture.
@@ -1621,7 +1632,10 @@ const ACT = {
   plandevice: (d) => { plan.placing = plan.devices[+d.i]; sheet.close(); draw(); },
   marksave: (d) => { const name = $("#mark-name", sheet).value.trim(); if (name) saveMark(d.id, { name, ...($("#mark-kind", sheet) ? { kind: $("#mark-kind", sheet).value } : {}) }); },
   markremove: (d) => asGrownUp(async () => { if (await attempt(() => api("DELETE", `api/house/marks/${d.id}`))) { sheet.close(); toast("Taken off the plan"); refresh(false); } }),
-  kitchen: () => goTo(S.kitchen_panel),
+  kitchen: (d) => {  // Kitchen List opens on the tab it had last, which it keeps in this same browser storage
+    try { localStorage.setItem("lastTab", d.page); } catch { /* it opens where it was */ }
+    goTo(S.kitchen_panel);
+  },
   event: (d) => eventSheet(shownEvents[+d.i]),
   edit: () => eventForm(editing),
   askdelete: () => deleteSheet(editing),

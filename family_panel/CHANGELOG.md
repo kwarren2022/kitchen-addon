@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.1
+- Today has buttons for 3D house, Kitchen and Photos in the corner. Kitchen opens Kitchen List on Recipes, and Photos starts the slideshow; the grocery row still opens the list.
+- The slideshow no longer darkens the bottom of each photo.
+
 ## 0.13.0
 - 3D house is one page now. Switch between Devices, Fresh air, Temperatures and Vents at the top, and the picture stays where it is. Airflow and Heating vents no longer have pages of their own.
 - Whole property: zoom out to the yard, so outside lights, cameras and the doorbell can be marked and seen where they are. The normal view now makes room for devices just outside the walls.

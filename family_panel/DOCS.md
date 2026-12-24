@@ -69,14 +69,19 @@ open until it finishes. On an iPhone this includes everything in iCloud Photos.
 
 The app keeps smaller copies (up to 2048 pixels) on your Home Assistant box, without the place they were taken. They
 are included in Home Assistant backups. Photos show on tablets and other large screens after `idle_minutes`
-without a touch, and any touch brings the panel back. **Start slideshow**
-shows them right away on any screen. Set the tablet itself to stay awake.
+without a touch. Swipe or use the arrows to move through them; **Exit** brings the panel back. **Photos** on Today
+starts them right away on any screen. Set the tablet itself to stay awake.
 
 From 9 PM to 6 AM a dim clock shows instead, with a button for each of the `night_lights`. Touching anywhere else does
 nothing; **Exit** brings the panel back.
 
 To delete one, tap it on the Photos page and choose **Delete**. For several, choose **Delete photos** and tap each one.
 Deleting needs the grown-up PIN, and never touches the copies on your phone or in iCloud.
+
+## Shortcuts on Today
+
+**3D house** opens the house plan, once one is loaded. **Kitchen** opens Kitchen List on its Recipes page, with its Cook and
+list pages one tap away. **Photos** starts the slideshow.
 
 ## Wall screens
 Landscape screens at least 940 pixels wide get a layout made for reading from across the room. **Today** shows the day, chores,
