@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.11.1
+- Today on a wall screen: recipes take less room, so more of them show, and room names are no longer cut short.
+
 ## 0.11.0
 - Wall screens: wide landscape screens, such as a 21.5-inch wall display, get their own layout. It fills the screen with larger text and buttons, whatever pixel size the screen reports.
 - Today on a wall screen shows everything at once, with no scrolling: what's coming up, chores you can tick right there, upkeep, meals, groceries, the thermostat, room temperatures, lights and the front door. Longer lists end with a button that opens the rest.
