@@ -78,9 +78,14 @@ nothing; **Exit** brings the panel back.
 To delete one, tap it on the Photos page and choose **Delete**. For several, choose **Delete photos** and tap each one.
 Deleting needs the grown-up PIN, and never touches the copies on your phone or in iCloud.
 
+## Wall screens
+Landscape screens at least 940 pixels wide get a layout made for reading from across the room. **Today** shows the day, chores,
+upkeep, meals and the house without scrolling, and chores and lights can be switched there. It sizes itself to the screen, so
+the tablet's own display size setting can stay as it is. Phones and smaller or squarer tablets keep the scrolling layout.
+
 ## Cameras
 
-**House → Cameras** shows a picture from each of the `cameras`, renewed about every ten seconds while the page is open.
+**House → Cameras** (or **Cameras** at the side of a wall screen) shows a picture from each of the `cameras`, renewed about every ten seconds while the page is open.
 Tap one to watch it live for up to five minutes. There is no sound. Everybody who can open Family can watch them.
 
 Any camera entity in Home Assistant works. For a security recorder, use each camera's smaller second stream (H.264), which

@@ -12,6 +12,7 @@ const TABS = {
   Calendar: "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4",
   Chores: "M12 3l2.7 5.8 6.3.7-4.7 4.3 1.3 6.2L12 16.9 6.4 20l1.3-6.2L3 9.5l6.3-.7z",
   Upkeep: "M14.5 6.5a4.5 4.5 0 015.6-2.8l-2.9 2.9 2.2 2.2 2.9-2.9a4.5 4.5 0 01-5.9 5.7L8 20a2.1 2.1 0 01-3-3l8.5-8.5a4.5 4.5 0 011-2z",
+  Cameras: "M4 7h11v10H4zM15 11l5-3v8l-5-3",
   House: "M9 14V5a3 3 0 016 0v9a5 5 0 11-6 0zM12 9v8",
 };
 const WEATHER = {
@@ -23,11 +24,45 @@ const REPEATS = { "": "Doesn't repeat", DAILY: "Every day", WEEKLY: "Every week"
 
 let S = null;                       // /api/state
 let meals = null, mealsError = "", sky = null;
-let tab = [...Object.keys(TABS), "Photos", "Cameras", "Plan"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "Today";
+let tab = [...Object.keys(TABS), "Photos", "Plan"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "Today";
 let month = "", day = "";           // "2026-12", "2026-12-22"
 let hidden = new Set(JSON.parse(localStorage.getItem("fp-hidden") || "[]"));
 const loaded = { soon: null, month: null };  // {key, events, problems}
 let online = true, wantedTemp = null, tempTimer = 0;
+
+// ---- wall screens. A wide landscape screen gets a layout drawn for 1280 by 720 and enlarged to fill it, so the
+// text is as big on the wall whatever pixel size the device reports. Style sheet rules for it start with .wall.
+let wall = false, zoom = 1;
+function measure() {
+  const w = innerWidth, h = innerHeight;
+  wall = w >= 940 && h >= 500 && w / h > 1.45;
+  zoom = wall ? Math.min(w / 1280, Math.max(h / 720, 0.75), 3) : 1;
+  document.documentElement.classList.toggle("wall", wall);
+  document.documentElement.style.setProperty("--z", zoom);
+}
+measure();
+let sizeTimer;
+addEventListener("resize", () => { clearTimeout(sizeTimer); sizeTimer = setTimeout(() => { measure(); lastHtml = ""; if (S) draw(); }, 150); });
+// Lists marked data-fit show what there's room for, and the button after them counts the rest.
+function fit() {
+  for (const box of document.querySelectorAll("#view [data-fit]")) {
+    const more = box.nextElementSibling, rows = [...box.querySelectorAll(".row")], full = () => box.scrollHeight > box.clientHeight + 1;
+    more.hidden = true;
+    for (const x of box.children) x.hidden = false;
+    if (!wall || !full()) continue;
+    more.hidden = false;
+    let n = 0;
+    while (full() && rows.length > 1) {  // finished chores go first
+      const i = Math.max(rows.findLastIndex((x) => x.classList.contains("on")), -1);
+      rows.splice(i < 0 ? rows.length - 1 : i, 1)[0].hidden = true;
+      n++;
+      for (const h of box.querySelectorAll("h3")) { let x = h.nextElementSibling; while (x?.hidden) x = x.nextElementSibling; h.hidden = !x || x.tagName === "H3"; }
+    }
+    more.textContent = `${n} more ›`;
+    more.hidden = !n;
+  }
+}
+document.fonts?.ready.then(() => fit());
 
 // ---- dates: plain "YYYY-MM-DD" text in house time, so a phone in another time zone shows the same thing
 const D = (iso) => new Date(iso.slice(0, 10) + "T00:00:00Z");
@@ -142,6 +177,11 @@ let shownEvents = [];
 const eventRow = (e) => `<button class="row" data-do="event" data-i="${shownEvents.push(e) - 1}">
   <span class="grow"><b>${esc(e.title)}</b><small>${esc(when(e))} · ${esc(e.people.join(", "))}</small></span>
   <span class="dots">${e.people.slice(0, 4).map(dot).join("")}</span></button>`;
+// One line for the wall: when, what, who.
+const slotRow = (e, d) => {
+  const at = e.all_day ? "All day" : e.start.slice(0, 10) === d ? clock(e.start) : lastDay(e) === d ? `Until ${clock(e.end)}` : "All day";
+  return `<button class="row slot" data-do="event" data-i="${shownEvents.push(e) - 1}"><span class="at">${at}</span><b class="grow">${esc(e.title)}</b><span class="dots">${e.people.slice(0, 3).map(dot).join("")}</span><span class="sr">${esc(e.people.join(", "))}</span></button>`;
+};
 const problems = (slot) => slot?.error ? `<p class="warn">Couldn't load the calendars. ${esc(slot.error)}</p>`
   : slot?.problems.length ? `<p class="warn">Not showing right now: ${esc(slot.problems.join(", "))}. Home Assistant can't read ${slot.problems.length > 1 ? "those calendars" : "that calendar"}.</p>` : "";
 const progress = (k) => {
@@ -178,7 +218,7 @@ function band() {
   const w = S.weather, high = sky?.high != null ? `High ${degrees(sky.high)}` : "", low = sky?.low != null ? `${high ? ", low" : "Low"} ${degrees(sky.low)}` : "", range = high + low;
   const hour = (h) => `${h % 12 || 12} ${h < 12 ? "AM" : "PM"}`;
   return `<div class="band"><div>${bigClock()}<h1>${longDay(S.today)}</h1></div>
-    ${w ? `<div><div class="wx-now">${skyIcon(w.state)}<strong>${degrees(w.temp)}</strong><span>${esc(WEATHER[w.state] || w.state)}<small style="display:block">${range}</small></span></div>
+    ${w ? `<div class="sky"><div class="wx-now">${skyIcon(w.state)}<strong>${degrees(w.temp)}</strong><span>${esc(WEATHER[w.state] || w.state)}<small style="display:block">${range}</small></span></div>
       ${sky?.hours.length ? `<div class="hours">${sky.hours.map((h, i) => `<div>${i ? hour(h.hour) : "Now"}${skyIcon(h.state)}<b>${degrees(h.temp)}</b>${h.rain >= 20 ? `${h.rain}%` : ""}</div>`).join("")}</div>` : ""}</div>` : "<div></div>"}
     ${S.home.length ? `<div class="home">${S.home.map((p) => `<span class="${p.state === "home" ? "" : "away"}">${dot(p.name)}<span>${esc(p.name)} <small>${p.state === "home" ? "Home" : p.state == null ? "Unknown" : p.state === "not_home" ? "Away" : esc(p.state)}</small></span></span>`).join("")}</div>` : ""}</div>`;
 }
@@ -891,8 +931,45 @@ async function remindSheet() {
 }
 
 // ---- screens ----------------------------------------------------------------
+const choreRow = (c) => `<button class="row ${c.done ? "on" : ""}" role="checkbox" aria-checked="${c.done}" data-do="chore" data-id="${esc(c.id)}"><span class="box" aria-hidden="true">✓</span><span class="grow chore">${esc(c.name)}</span>${c.points != null ? `<span class="pts ${c.done ? "dim" : ""}">${c.points} ★</span>` : ""}</button>`;
+const lightRow = (l) => l.state == null ? `<div class="row"><b class="grow">${esc(l.name)}</b><small>Offline</small></div>`
+  : `<button class="row ${l.state === "on" ? "on" : ""}" role="switch" aria-checked="${l.state === "on"}" data-do="light" data-id="${esc(l.id)}"><b class="grow">${esc(l.name)}</b><span class="sw"></span></button>`;
+const MODE = { heat: "Heat", cool: "Cool", off: "Off", heat_cool: "Auto", auto: "Auto", fan_only: "Fan", dry: "Dry" };
+function dial() {
+  const c = S.climate, target = wantedTemp ?? c.target;
+  const doing = { heating: "Heating", cooling: "Cooling", idle: "Idle", off: "Off", fan: "Fan on" };
+  return `<div class="temp">
+    ${target != null ? '<button class="btn square" data-do="temp" data-n="-1" aria-label="Cooler">−</button>' : ""}
+    <div class="grow"><strong>${c.current != null ? degrees(c.current) : MODE[c.mode] || esc(c.mode)}</strong>${c.current != null ? " inside" : ""}
+    <div class="muted">${[target != null ? `<b>Set to ${degrees(target)}</b>` : c.low != null ? `<b>Set to ${degrees(c.low)}–${degrees(c.high)}</b>` : "", doing[c.action]].filter(Boolean).join(" · ")}</div></div>
+    ${target != null ? '<button class="btn square" data-do="temp" data-n="1" aria-label="Warmer">+</button>' : ""}</div>`;
+}
+
+// Today on the wall: the day, the chores and the house on one screen, with nothing to scroll.
+function board() {
+  const soon = loaded.soon, today = onDay(soon?.events, S.today), next = upcoming(today);
+  const days = soon ? [...Array(8)].map((_, i) => addDays(S.today, i)).map((d) => [d, d !== S.today ? onDay(soon.events, d)
+    : today.filter((e) => e !== next && (e.all_day || minutesTo(e.end) > 0))]).filter(([, e]) => e.length) : [];
+  const due = S.upkeep.jobs.filter((j) => j.due && daysTo(j.due) <= 7), b = S.doorbell, c = S.climate;
+  const more = (to) => `<button class="more" data-do="tab" data-tab="${to}" hidden></button>`;
+  const temps = S.temperatures.filter((t) => t.state != null);
+  const chores = S.kids.length ? `<h2>Chores</h2><div class="kids">${S.kids.map((k) => `<div class="kidcol"><button class="kidtop" data-do="tab" data-tab="Chores">${kidHead(k)}</button>
+      <div data-fit>${k.chores.map(choreRow).join("") || '<p class="muted">No chores set up</p>'}</div>${more("Chores")}</div>`).join("")}</div>` : "";
+  const jobs = due.length ? `<h2 class="gap">Upkeep this week</h2>${due.slice(0, 2).map(jobRow).join("")}${due.length > 2 ? `<button class="more" data-do="tab" data-tab="Upkeep">${due.length - 2} more ›</button>` : ""}` : "";
+  const house = `${c ? c.mode ? dial() : '<p class="warn">The thermostat is offline.</p>' : ""}
+      ${temps.length ? `<button class="temps" data-do="tab" data-tab="House">${temps.slice(0, 3).map((t) => `<span>${esc(t.name)}<b>${degrees(t.state)}</b></span>`).join("")}</button>` : ""}
+      ${S.lights.length ? `<div class="lights">${S.lights.slice(0, 4).map(lightRow).join("")}</div>` : ""}${S.lights.length > 4 ? `<button class="more" data-do="tab" data-tab="House">${S.lights.length - 4} more ›</button>` : ""}
+      ${b ? `<button class="row" data-do="watch" ${b.online ? "" : "disabled"}><span class="grow"><b>Front door</b><small>${!b.online ? "Offline" : b.rang ? `Last ring: ${rangAt(b.rang)}` : "Nobody has rung yet"}</small></span><b>Watch ›</b></button>` : ""}
+      ${S.internet === "off" ? '<p class="warn">Internet is down.</p>' : ""}`;
+  return `${band()}<div class="board">
+    <section><h2 class="sr">Coming up</h2>${soon ? nextUp(today) : ""}${problems(soon)}<div data-fit>${soon ? days.map(([d, e]) => `<h3>${dayName(d)}</h3>${e.map((x) => slotRow(x, d)).join("")}`).join("") || (soon.error ? "" : '<p class="muted">Nothing planned in the next 8 days.</p>') : '<p class="muted">Loading…</p>'}</div>${more("Calendar")}</section>
+    ${chores || jobs ? `<section>${chores}${jobs}</section>` : ""}
+    <section><h2>Want to cook</h2>${mealsView()}${house.trim() ? `<h2 class="gap">House</h2>${house}` : ""}</section></div>`;
+}
+
 const VIEWS = {
   Today() {
+    if (wall) return board();
     const days = [...Array(8)].map((_, i) => addDays(S.today, i));
     const soon = loaded.soon;
     const list = days.map((d) => [d, onDay(soon?.events, d)]).filter(([d, e]) => e.length || d === S.today);
@@ -914,6 +991,9 @@ const VIEWS = {
   Calendar() {
     const first = monthStart(), data = loaded.month?.key === first ? loaded.month : null;
     const weeks = Math.ceil((D(month + "-01").getUTCDay() + new Date(Date.UTC(+month.slice(0, 4), +month.slice(5), 0)).getUTCDate()) / 7);
+    // How many titles a day has room for: the wall's grid fills the screen, elsewhere two.
+    const lines = wall ? Math.max(1, Math.floor(((innerHeight / zoom - 192) / weeks - 34) / 20)) : 2;
+    const room = (ev) => !wall || ev.length <= lines ? lines : lines - 1;  // the wall keeps a line for "+2 more"
     let cells = "";
     for (let i = 0; i < weeks * 7; i++) {
       const d = addDays(first, i), todo = jobsOn(d), ev = [...todo.map((j) => ({ title: j.title, people: [UPKEEP] })), ...onDay(data?.events, d)];
@@ -922,7 +1002,7 @@ const VIEWS = {
       cells += `<button data-do="day" data-day="${d}" class="${d.slice(0, 7) === month ? "" : "out"} ${d === S.today ? "now" : ""} ${d === day ? "sel" : ""}"
         aria-label="${longDay(d)}, ${plural(only, "event")}${todo.length ? `, ${plural(todo.length, "job")} due` : ""}" ${d === day ? 'aria-current="date"' : ""}>${+d.slice(8)}
         <span class="pips">${names.map((p) => `<i style="--c:${esc(colorOf(p))}"></i>`).join("")}</span>
-        ${ev.slice(0, 2).map((e) => `<em style="--c:${esc(colorOf(e.people[0]))}">${esc(e.title)}</em>`).join("")}${ev.length > 2 ? `<em style="--c:transparent">+${ev.length - 2} more</em>` : ""}</button>`;
+        ${ev.slice(0, room(ev)).map((e) => `<em style="--c:${esc(colorOf(e.people[0]))}">${esc(e.title)}</em>`).join("")}${ev.length > room(ev) ? `<em style="--c:transparent">+${ev.length - room(ev)} more</em>` : ""}</button>`;
     }
     const chosen = onDay(data?.events, day);
     return `<header><h1>${fmt(month + "-01", { month: "long", year: "numeric" })}</h1>
@@ -932,8 +1012,8 @@ const VIEWS = {
       ${problems(data)}
       <div class="chips">${people().map((p) => `<button class="chip" data-do="person" data-name="${esc(p.name)}" aria-pressed="${!hidden.has(p.name)}">${dot(p.name)}${esc(p.name)}</button>`).join("")}${S.upkeep.jobs.length ? `<button class="chip" data-do="person" data-name="${UPKEEP}" aria-pressed="${!hidden.has(UPKEEP)}"><span class="dot" style="--c:${UPKEEP_COLOR}" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="${TABS.Upkeep}"/></svg></span>${UPKEEP}</button>` : ""}</div>
       <div class="cols calw"><div class="cal">${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((x) => `<span>${x}</span>`).join("")}${cells}</div>
-      <section><h2>${longDay(day)}</h2>${jobsOn(day).map(jobRow).join("")}${data ? chosen.map(eventRow).join("") || (jobsOn(day).length ? "" : '<p class="muted">Nothing planned.</p>') : '<p class="muted">Loading…</p>'}
-        <div class="btns">${S.calendars.some((c) => c.features & 1) ? '<button class="btn go" data-do="add">Add event</button><button class="btn" data-do="importpdf">Import PDF</button>' : ""}<button class="btn" data-do="jobadd" data-day="${day}">Add job</button></div></section></div>`;
+      <section><h2>${longDay(day)}</h2><div class="daylist">${jobsOn(day).map(jobRow).join("")}${data ? chosen.map(eventRow).join("") || (jobsOn(day).length ? "" : '<p class="muted">Nothing planned.</p>') : '<p class="muted">Loading…</p>'}</div>
+        <div class="btns">${S.calendars.some((c) => c.features & 1) ? '<button class="btn go wide" data-do="add">Add event</button><button class="btn" data-do="importpdf">Import PDF</button>' : ""}<button class="btn" data-do="jobadd" data-day="${day}">Add job</button></div></section></div>`;
   },
 
   Chores() {
@@ -945,7 +1025,7 @@ const VIEWS = {
         ${claims ? `<h3>To hand out</h3>${claims}` : ""}</section>` : ""}
       <div class="cols two">${S.kids.map((k) => { const p = progress(k); return `<section>${kidHead(k)}
         <p class="muted">${p.points ? `${p.done} of ${p.total} stars today` : `${k.chores.filter((c) => c.done).length} of ${k.chores.length} done`} · ${k.streak}-day streak</p>
-        ${k.chores.map((c) => `<button class="row ${c.done ? "on" : ""}" role="checkbox" aria-checked="${c.done}" data-do="chore" data-id="${esc(c.id)}"><span class="box" aria-hidden="true">✓</span><span class="grow chore">${esc(c.name)}</span>${c.points != null ? `<span class="pts ${c.done ? "dim" : ""}">${c.points} ★</span>` : ""}</button>`).join("")}
+        ${k.chores.map(choreRow).join("")}
         ${S.rewards.length ? "<h3>Rewards</h3>" : ""}${S.rewards.map((r, i) => {
           const short = r.stars - k.stars;
           return `<div class="row"><span class="grow"><b>${esc(r.name)}</b><small>${short > 0 ? `${short} more to go` : S.parent ? "Ready" : "Ready. Ask a grown-up"}</small></span>
@@ -966,27 +1046,20 @@ const VIEWS = {
   },
 
   House() {
-    const c = S.climate, MODE = { heat: "Heat", cool: "Cool", off: "Off", heat_cool: "Auto", auto: "Auto", fan_only: "Fan", dry: "Dry" };
-    const doing = { heating: "Heating", cooling: "Cooling", idle: "Idle", off: "Off", fan: "Fan on" };
-    const target = wantedTemp ?? c?.target;
-    const thermostat = !c ? "" : !c.mode ? '<h2>Thermostat</h2><p class="warn">The thermostat is offline.</p>' : `<h2>Thermostat</h2><div class="temp">
-        ${target != null ? '<button class="btn square" data-do="temp" data-n="-1" aria-label="Cooler">−</button>' : ""}
-        <div class="grow"><strong>${target != null ? degrees(target) : c.low != null ? `${degrees(c.low)}–${degrees(c.high)}` : MODE[c.mode] || esc(c.mode)}</strong>
-        <div class="muted">${[doing[c.action], c.current != null ? `now ${degrees(c.current)}` : ""].filter(Boolean).join(" · ")}</div></div>
-        ${target != null ? '<button class="btn square" data-do="temp" data-n="1" aria-label="Warmer">+</button>' : ""}</div>
+    const c = S.climate;
+    const thermostat = !c ? "" : !c.mode ? '<h2>Thermostat</h2><p class="warn">The thermostat is offline.</p>' : `<h2>Thermostat</h2>${dial()}
         <div class="btns">${c.modes.filter((m) => m !== "fan_only" && m !== "dry").map((m) => `<button class="btn" data-do="mode" data-mode="${esc(m)}" aria-pressed="${m === c.mode}">${MODE[m] || esc(m)}</button>`).join("")}</div>`;
     const temps = S.temperatures.length ? `<h3>Around the house</h3>${S.temperatures.map((t) => `<div class="row"><span class="grow">${esc(t.name)}</span><b>${t.state == null ? "Offline" : degrees(t.state)}</b></div>`).join("")}` : "";
     const b = S.doorbell;
     const bell = b ? `<h2>Front door</h2><button class="doorcard" data-do="watch">${b.picture ? `<img alt="Who rang last" width="1280" height="960" src="api/doorbell/ring?v=${b.picture}">` : ""}
       <span class="row"><span class="grow"><b>${b.rang ? `Last ring: ${rangAt(b.rang)}` : "Nobody has rung yet"}</b><small>${b.online ? "Tap to see the camera now" : "The doorbell is offline"}</small></span><span class="btn">Watch live</span></span></button>` : "";
-    const cams = S.cameras.length ? `<button class="row" data-do="tab" data-tab="Cameras"><span class="grow"><b>Cameras</b><small>${esc(S.cameras.map((x) => x.name).join(", "))}</small></span><b>Open ›</b></button>` : "";
-    const lights = S.lights.length || bell || cams ? `<section>${bell}${cams}${S.lights.length ? `<h2${bell || cams ? ' class="gap"' : ""}>Lights</h2>` : ""}${S.lights.map((l) => l.state == null ? `<div class="row"><b class="grow">${esc(l.name)}</b><small>Offline</small></div>`
-      : `<button class="row ${l.state === "on" ? "on" : ""}" role="switch" aria-checked="${l.state === "on"}" data-do="light" data-id="${esc(l.id)}"><b class="grow">${esc(l.name)}</b><span class="sw"></span></button>`).join("")}</section>` : "";
+    const cams = S.cameras.length && !wall ? `<button class="row" data-do="tab" data-tab="Cameras"><span class="grow"><b>Cameras</b><small>${esc(S.cameras.map((x) => x.name).join(", "))}</small></span><b>Open ›</b></button>` : "";
+    const lights = S.lights.length || bell || cams ? `<section>${bell}${cams}${S.lights.length ? `<h2${bell || cams ? ' class="gap"' : ""}>Lights</h2>` : ""}${S.lights.map(lightRow).join("")}</section>` : "";
     const slides = `<h2 class="gap">Photos</h2><button class="row" data-do="tab" data-tab="Photos"><span class="grow"><b>Slideshow</b><small>${S.photos.count ? plural(S.photos.count, "photo") : "Add photos to show when nobody's using the panel"}</small></span><b>Open ›</b></button>`;
     const speakers = S.speakers.length ? `<h2>Speakers</h2>${S.speakers.map((s) => {
       const active = ["playing", "paused", "buffering"].includes(s.state);
       return `<div class="row"><span class="grow"><b>${esc(s.name)}</b><small>${s.state == null ? "Offline" : active ? esc(s.title || (s.state === "paused" ? "Paused" : "Playing")) : "Nothing playing"}</small></span>
-        ${active ? `${s.volume != null ? `<button class="btn" data-do="volume" data-id="${esc(s.id)}" data-n="-0.1" aria-label="${esc(s.name)} quieter">−</button><button class="btn" data-do="volume" data-id="${esc(s.id)}" data-n="0.1" aria-label="${esc(s.name)} louder">+</button>` : ""}
+        ${active ? `${s.volume != null ? `<button class="btn" data-do="volume" data-id="${esc(s.id)}" data-n="-0.1" aria-label="${esc(s.name)} quieter">−</button><b>${Math.round(s.volume * 100)}%</b><button class="btn" data-do="volume" data-id="${esc(s.id)}" data-n="0.1" aria-label="${esc(s.name)} louder">+</button>` : ""}
         <button class="btn" data-do="play" data-id="${esc(s.id)}">${s.state === "paused" ? "Play" : "Pause"}</button>` : ""}</div>`;
     }).join("")}` : "";
     return `<header><h1>House</h1><button class="btn" data-do="tab" data-tab="Plan">3D house</button>${S.internet ? `<span class="aside">Internet is ${S.internet === "on" ? "up" : "down"}</span>` : ""}</header>
@@ -994,7 +1067,7 @@ const VIEWS = {
   },
 
   Cameras() {
-    return `<header><h1>Cameras</h1><button class="btn" data-do="tab" data-tab="House">‹ House</button></header>
+    return `<header><h1>Cameras</h1>${wall ? "" : '<button class="btn" data-do="tab" data-tab="House">‹ House</button>'}</header>
       ${S.cameras.length ? `<div class="cams">${S.cameras.map((c) => `<button class="doorcard ${c.wide ? "wide" : ""}" data-do="cam" data-id="${esc(c.id)}" ${c.online ? "" : "disabled"}><span class="shot"></span>
         <span class="row"><span class="grow"><b>${esc(c.name)}</b><small>${c.online ? "Getting a picture…" : "Offline"}</small></span></span></button>`).join("")}</div>`
       : "<p>No cameras yet. List them on this app's Configuration tab.</p>"}`;
@@ -1030,8 +1103,9 @@ const VIEWS = {
 function mealsView() {
   if (!meals) return `<p class="muted">${esc(mealsError || "Loading…")}</p>`;
   const rows = meals.recipes.map((r) => `<button class="row" data-do="meal" data-id="${r.id}">${r.image ? `<img class="photo" alt="" width="56" height="56" src="api/meals/photo/${encodeURIComponent(r.image)}?thumb=1">` : ""}<b class="grow">${esc(r.title)}</b><small>${time(r)}</small></button>`).join("");
-  return `${mealsError ? `<p class="warn">${esc(mealsError)}</p>` : ""}${rows || '<p class="muted">Nothing picked yet. Tap Want to cook on a recipe in Kitchen List.</p>'}
-    <${S.kitchen_panel ? 'button data-do="kitchen"' : "div"} class="row"><span class="grow"><b>${esc(meals.list_name)}</b><small>${meals.to_buy ? `${meals.to_buy} to buy: ${esc(meals.some.join(", "))}${meals.to_buy > meals.some.length ? "…" : ""}` : "Nothing to buy"}</small></span>${S.kitchen_panel ? "<b>Open ›</b>" : ""}</${S.kitchen_panel ? "button" : "div"}>`;
+  const some = meals.some.slice(0, wall ? 8 : 4);
+  return `${mealsError ? `<p class="warn">${esc(mealsError)}</p>` : ""}<div data-fit>${rows || '<p class="muted">Nothing picked yet. Tap Want to cook on a recipe in Kitchen List.</p>'}</div><${S.kitchen_panel ? 'button data-do="kitchen"' : "div"} class="more" hidden></${S.kitchen_panel ? "button" : "div"}>
+    <${S.kitchen_panel ? 'button data-do="kitchen"' : "div"} class="row"><span class="grow"><b>${esc(meals.list_name)}</b><small>${meals.to_buy ? `${meals.to_buy} to buy: ${esc(some.join(", "))}${meals.to_buy > some.length ? "…" : ""}` : "Nothing to buy"}</small></span>${S.kitchen_panel ? "<b>Open ›</b>" : ""}</${S.kitchen_panel ? "button" : "div"}>`;
 }
 
 // Which photos are picked stays out of the page's HTML, so picking one doesn't rebuild every picture.
@@ -1095,6 +1169,7 @@ function draw() {
     const f = document.activeElement?.closest?.("#view [data-do]"), key = f && JSON.stringify(f.dataset);
     $("#view").innerHTML = lastHtml = html;
     if (key) [...document.querySelectorAll("#view [data-do]")].find((b) => JSON.stringify(b.dataset) === key)?.focus({ preventScroll: true });
+    fit();
   }
   if (tab === "Photos") {
     showPicked();
@@ -1103,10 +1178,10 @@ function draw() {
   watchTiles();
   drawKeys();
   if (tab === "Plan") drawPlan();
-  const at = tab === "Photos" || tab === "Cameras" || tab === "Plan" ? "House" : tab;
-  if ($("#nav").dataset.tab !== at) {
-    $("#nav").dataset.tab = at;
-    $("#nav").innerHTML = Object.entries(TABS).map(([t, d]) => `<button data-do="tab" data-tab="${t}" ${t === at ? 'aria-current="page"' : ""}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>${t}</button>`).join("");
+  const cams = wall && S.cameras.length, at = tab === "Photos" || tab === "Plan" || (tab === "Cameras" && !cams) ? "House" : tab, key = `${at}${cams ? "+" : ""}`;
+  if ($("#nav").dataset.tab !== key) {
+    $("#nav").dataset.tab = key;
+    $("#nav").innerHTML = Object.entries(TABS).filter(([t]) => t !== "Cameras" || cams).map(([t, d]) => `<button data-do="tab" data-tab="${t}" ${t === at ? 'aria-current="page"' : ""}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>${t}</button>`).join("");
   }
 }
 
@@ -1117,6 +1192,10 @@ function open(html, small = false) {
   sheet.className = small ? "small" : "";
   sheet.setAttribute("aria-label", $("h1", sheet)?.textContent || "");
   if (!sheet.open) sheet.showModal();
+  // A long form on the wall shrinks a little when that brings its last button into view.
+  sheet.style.removeProperty("--z");
+  const k = sheet.clientHeight / sheet.scrollHeight;
+  if (wall && k < 1) sheet.style.setProperty("--z", zoom * Math.max(k * 0.99, 0.7));
 }
 sheet.addEventListener("click", (e) => { if (e.target === sheet && !$("form", sheet)) sheet.close(); });
 

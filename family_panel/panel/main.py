@@ -28,7 +28,7 @@ from .house import SWITCHED, House, Kind, Model, Point, kind_of
 from .photos import MAX_BYTES, MOST, NotAPhoto, Photos
 from .upkeep import MOST as MOST_JOBS, Upkeep, should_tell
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 STATIC_DIR = Path(__file__).parent / "static"
 INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
 CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
@@ -1323,7 +1323,7 @@ async def meals():
     return {"recipes": [{f: r.get(f) for f in fields} for r in planned.json()["recipes"]],
             "list_name": next((l["name"] for l in home["lists"] if l["id"] == home["list_id"]), "Groceries"),
             "to_buy": sum(not i["checked"] for i in home["items"]),
-            "some": [i["name"] for i in home["items"] if not i["checked"]][:4]}
+            "some": [i["name"] for i in home["items"] if not i["checked"]][:8]}
 
 
 @app.post("/api/meals/{recipe_id}/cooked")

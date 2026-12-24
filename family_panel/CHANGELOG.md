@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0
+- Wall screens: wide landscape screens, such as a 21.5-inch wall display, get their own layout. It fills the screen with larger text and buttons, whatever pixel size the screen reports.
+- Today on a wall screen shows everything at once, with no scrolling: what's coming up, chores you can tick right there, upkeep, meals, groceries, the thermostat, room temperatures, lights and the front door. Longer lists end with a button that opens the rest.
+- Cameras has its own button at the side on wall screens, and the pictures are larger.
+- The calendar fills a wall screen and fits more events in each day.
+- The thermostat shows the temperature inside first, with what it's set to underneath. Speakers show their volume.
+
 ## 0.10.0
 - Furnace and ducts: Heating vents > Mark vents > Furnace and ducts. Mark the furnace and draw the main supply and return ducts. The plan shows them with a pipe to each vent, and rooms far from the furnace are given less air.
 - Vent estimates now count friction in the pipes, so a large grille on a small pipe no longer looks better than it is.
