@@ -624,7 +624,8 @@ def test_satellite_and_property_line(env):
     unlock(env)
     assert env.post("/api/house/yard/satellite", json={"feet": 5000}).status_code == 422
     made = env.post("/api/house/yard/satellite", json={"feet": 600}).raise_for_status().json()
-    assert abs(made["ratio"] - 4 / 3) < 0.01 and made["at"] is None
+    assert abs(made["ratio"] - 4 / 3) < 0.01 and made["at"] is None and made["sharp"]
+    assert env.post("/api/house/yard/satellite", json={"feet": 1200}).raise_for_status().json()["sharp"] is False
     assert env.put("/api/house/lot", json={"points": lot[:2]}).status_code == 422
     env.put("/api/house/lot", json={"points": lot}).raise_for_status()
     assert env.get("/api/state").json()["house"]["lot"] == lot

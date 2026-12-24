@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.8.0
+- A Family button at the bottom goes to Family Panel, when that app is installed too.
+
 ## 0.7.0
 - Add recipe › From text or a PDF: paste a video's caption, an email or a note, or pick a PDF, and it
   finds the title, ingredients and steps. Reads headings like Ingredients / Directions, sections such as

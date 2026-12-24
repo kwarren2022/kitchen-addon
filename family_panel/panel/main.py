@@ -30,7 +30,7 @@ from .house import SWITCHED, House, Kind, Model, Point, kind_of
 from .photos import MAX_BYTES, MOST, NotAPhoto, Photos
 from .upkeep import MOST as MOST_JOBS, Upkeep, should_tell
 
-VERSION = "0.13.1"
+VERSION = "0.13.2"
 STATIC_DIR = Path(__file__).parent / "static"
 INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
 CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
@@ -1290,7 +1290,43 @@ async def set_yard(request: Request):
     return yard
 
 
-AERIAL = os.environ.get("AERIAL_URL", "https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPPlus/ImageServer/exportImage")
+# The Survey's sharp pictures, then its map background: blurrier, but it answers when the others are down.
+AERIALS = os.environ.get("AERIAL_URLS", " ".join("https://" + u for u in (
+    "imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPPlus/ImageServer/exportImage",
+    "imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPImagery/ImageServer/exportImage",
+    "basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/export"))).split()
+
+
+async def aerial(ask: dict) -> tuple[bytes, bool]:
+    """The first sharp picture to arrive, or the blurrier one if there's none within 40 seconds. Says which."""
+    async with httpx.AsyncClient(timeout=40, follow_redirects=True) as web:
+        async def get(url: str) -> bytes | None:
+            try:
+                out = await web.get(url, params=ask)
+                if out.is_success and out.headers.get("content-type", "").startswith("image/"):
+                    return out.content
+                why = f"{out.status_code} {out.headers.get('content-type', '')}"
+            except httpx.HTTPError as exc:
+                why = type(exc).__name__
+            log.warning("No satellite picture from %s: %s", url.split("/")[-3], why)
+            return None
+        tasks = [asyncio.create_task(get(u)) for u in AERIALS]
+        try:
+            for done in asyncio.as_completed(tasks[:-1], timeout=40):
+                if picture := await done:
+                    tasks[-1].cancel()
+                    return picture, True
+        except TimeoutError:
+            log.warning("The sharp satellite pictures took too long")
+        finally:
+            for t in tasks[:-1]:
+                t.cancel()
+        try:
+            if picture := await asyncio.wait_for(tasks[-1], 5):
+                return picture, False
+        except TimeoutError:
+            pass
+    raise fail("The U.S. Geological Survey didn't send a picture. Try again later, or choose a picture yourself.", 502)
 
 
 class SatelliteIn(BaseModel):
@@ -1308,19 +1344,16 @@ async def satellite(body: SatelliteIn):
     half = body.feet * 0.3048 / 2 / math.cos(math.radians(lat))  # this map stretches the ground away from the equator
     ask = {"bbox": f"{x - half},{y - half * 0.75},{x + half},{y + half * 0.75}", "bboxSR": 3857, "imageSR": 3857, "size": "2048,1536", "format": "jpg", "f": "image"}
     try:
-        async with httpx.AsyncClient(timeout=45, follow_redirects=True) as web:
-            out = await web.get(AERIAL, params=ask)
-        if not out.is_success or not out.headers.get("content-type", "").startswith("image/"):
-            raise httpx.HTTPError("not a picture")
+        picture, sharp = await aerial(ask)
         async with adding:
-            yard = await asyncio.to_thread(house.set_yard, out.content)
-    except (httpx.HTTPError, NotAPhoto):
+            yard = await asyncio.to_thread(house.set_yard, picture)
+    except NotAPhoto:
         raise fail("The U.S. Geological Survey didn't send a picture. Try again later, or choose a picture yourself.", 502) from None
     except OSError as exc:
         log.warning("Couldn't save the yard picture: %s", exc)
         raise fail("Couldn't save the picture. Home Assistant may be out of space.", 507) from exc
     await hub.changed()
-    return yard
+    return {**yard, "sharp": sharp}
 
 
 class LotIn(BaseModel):

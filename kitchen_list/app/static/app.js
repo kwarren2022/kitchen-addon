@@ -1120,6 +1120,22 @@ async function renderEditor(id) {
   });
 }
 
+// ---- back to Family Panel ------------------------------------------------------
+// Shown when this Home Assistant has the Family Panel app too. Moves Home Assistant to it, as its sidebar would.
+(() => {
+  let panel;
+  try { panel = Object.keys(parent.document.querySelector("home-assistant").hass.panels).find((p) => /(^|_)family_panel$/.test(p)); } catch { /* opened outside Home Assistant */ }
+  if (!panel) return;
+  const link = $("#family");
+  link.href = `/${panel}`;
+  link.hidden = false;
+  link.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    parent.history.pushState(null, "", link.getAttribute("href"));
+    parent.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+  });
+})();
+
 // ---- start -------------------------------------------------------------------
 // Opened from the sidebar or the Shortcut, the address has no page in it: go back to the tab used last,
 // so someone who was on Cook or Recipes lands there, and someone shopping lands on the list.

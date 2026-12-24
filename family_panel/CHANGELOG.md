@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.13.2
+- Satellite picture: when one of the U.S. Geological Survey's picture services is down, the panel uses another. If only a blurrier picture is available, it says so.
+
 ## 0.13.1
 - Today has buttons for 3D house, Kitchen and Photos in the corner. Kitchen opens Kitchen List on Recipes, and Photos starts the slideshow; the grocery row still opens the list.
 - The slideshow no longer darkens the bottom of each photo.

@@ -1570,8 +1570,9 @@ const ACT = {
   satellite: satelliteSheet,
   satelliteget: (d) => asGrownUp(async () => {
     if (sheet.open) sheet.close();
-    toast("Getting the picture. This can take half a minute…", true);
-    if (await attempt(() => api("POST", "api/house/yard/satellite", { feet: +d.n }))) { toast("Picture added"); await refresh(false); yardLine(); }
+    toast("Getting the picture. This can take up to a minute…", true);
+    let got;
+    if (await attempt(async () => { got = await api("POST", "api/house/yard/satellite", { feet: +d.n }); })) { toast(got.sharp ? "Picture added" : "The sharp picture wasn't available, so this one is blurrier. Try again another day."); await refresh(false); yardLine(); }
   }),
   lotdraw: () => { sheet.close(); plan.placing = null; plan.lot = []; plan.wide = true; draw(); },
   lotundo: () => { plan.lot = plan.lot.slice(0, -1); draw(); },

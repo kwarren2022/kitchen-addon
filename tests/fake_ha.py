@@ -223,8 +223,11 @@ async def calendar(eid: str, start: datetime, end: datetime):
     return [{**e, "start": out(e["start"]), "end": out(e["end"])} for e in CALS[eid] if aware(e["start"]) < end and aware(e["end"]) > start]
 
 
-@app.get("/aerial")
-async def aerial(bbox: str):
+@app.get("/aerial/{kind}/x")
+async def aerial(kind: str, bbox: str):
+    left, _, right, _ = map(float, bbox.split(","))
+    if kind == "down" or kind == "sharp" and right - left > 400:  # for the biggest area, only the rough one answers
+        return Response("Bad gateway", 502)
     calls.append(["aerial", bbox, {}])
     out = io.BytesIO()
     Image.new("RGB", (2048, 1536), "#5b7a4c").save(out, "JPEG")

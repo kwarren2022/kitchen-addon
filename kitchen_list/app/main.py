@@ -20,7 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from . import hasync, importers, parsing
 from .db import Database, NotFound
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 IMAGE_DIR = DATA_DIR / "images"
 STATIC_DIR = Path(__file__).parent / "static"
