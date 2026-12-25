@@ -1277,7 +1277,7 @@ async function addPhotos(files) {
     }
   }
   sending = false;
-  toast([added || !had && !failed ? `Added ${plural(added, "photo")}.` : "", had ? `${had} already there.` : "", failed ? `${failed} didn't go. ${why}` : ""].filter(Boolean).join(" "));
+  toast([added || !had && !failed ? `Added ${plural(added, "photo")}.` : "", had ? `Skipped ${had} already there.` : "", failed ? `${failed} didn't go. ${why}` : ""].filter(Boolean).join(" "));
   refresh(false);
 }
 $("#pick").addEventListener("change", (e) => { const files = [...e.target.files]; e.target.value = ""; addPhotos(files); });
@@ -1495,6 +1495,19 @@ function deleteSheet(e) {
     : '<button class="btn danger" data-do="delete" data-scope="all">Delete</button>'}<button class="btn" data-do="close">Keep it</button></div>`, true);
 }
 
+// When to start a recipe that takes `mins` so it's ready at `ready` ("17:00"). `now` is minutes since midnight.
+function startBy(ready, mins, now) {
+  const say = (m) => { m = ((m % 1440) + 1440) % 1440; const h = Math.floor(m / 60); return `${h % 12 || 12}:${String(m % 60).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`; };
+  const [h, m] = ready.split(":").map(Number), end = h * 60 + m, start = end - mins, back = Math.ceil(-start / 1440);
+  return { at: say(start) + (back > 1 ? `, ${back} days before` : back > 0 ? " the day before" : ""), late: now > start && now < end ? `That's already past. If you start now, it's ready about ${say(now + mins)}${now + mins >= 1440 ? " tomorrow" : ""}.` : "" };
+}
+const readyBy = { get: () => { const t = localStorage.getItem("readyBy"); return /^\d\d:\d\d$/.test(t) ? t : "17:00"; }, set: (t) => localStorage.setItem("readyBy", t) };  // Kitchen List and Family Panel share this
+function paintStart() {  // on the open recipe
+  const box = $("#start-by", sheet), ready = box && $("#ready", sheet).value;
+  if (!box) return;
+  const [h, m] = houseNow().slice(11).split(":").map(Number), s = ready && startBy(ready, +box.dataset.mins, h * 60 + m);
+  box.innerHTML = s ? `Start by <b>${s.at}</b>${s.late && box.dataset.day <= S.today ? `<small>${s.late}</small>` : ""}` : "Pick a time";
+}
 function mealSheet(r) {
   const lines = (list, tag) => {
     let html = "", openList = false;
@@ -1506,6 +1519,7 @@ function mealSheet(r) {
   };
   open(`<div class="recipe">${r.image ? `<img class="hero" alt="" src="api/meals/photo/${encodeURIComponent(r.image)}">` : ""}<h1>${esc(r.title)}</h1>
     <p class="muted">${[r.day ? `<strong>${mealDay(r.day)}</strong>` : "", time(r).trim(), r.servings ? `Serves ${esc(r.servings)}` : ""].filter(Boolean).join(" · ")}</p>
+    ${time(r) ? `<div class="ready"><label>Ready by <input type="time" id="ready" value="${readyBy.get()}"></label><p role="status" id="start-by" data-mins="${r.total_time || (r.prep_time || 0) + (r.cook_time || 0)}" data-day="${r.day || ""}"></p></div>` : ""}
     ${r.day === S.today ? "" : `<button class="btn go tonight" data-do="mealday" data-id="${r.id}" data-day="${S.today}">Make this tonight</button>`}
     <div class="days" role="group" aria-label="Or pick a day">${[1, 2, 3, 4, 5, 6].map((n) => { const d = addDays(S.today, n), on = r.day === d, other = !on && meals.recipes.find((x) => x.day === d);
       return `<button class="btn" data-do="mealday" data-id="${r.id}" data-day="${d}" aria-pressed="${on}"><b>${fmt(d, { weekday: "short" })}</b>${other ? `<small>${esc(other.title)}</small>` : ""}</button>`; }).join("")}</div>
@@ -1513,6 +1527,8 @@ function mealSheet(r) {
     ${r.ingredients?.length ? `<h2>Ingredients</h2>${lines(r.ingredients, "ul")}` : ""}${r.instructions?.length ? `<h2>Steps</h2>${lines(r.instructions, "ol")}` : ""}
     ${r.notes ? `<h2>Notes</h2><p style="white-space:pre-wrap">${esc(r.notes)}</p>` : ""}
     <div class="btns"><button class="btn" data-do="close">Close</button><button class="btn ${r.day === S.today ? "go" : ""}" data-do="cooked" data-id="${r.id}">Cooked it</button></div></div>`);
+  paintStart();
+  $("#ready", sheet)?.addEventListener("input", (e) => { if (e.target.value) readyBy.set(e.target.value); paintStart(); });
   sheet.scrollTop = 0;
 }
 function mealsSheet() {

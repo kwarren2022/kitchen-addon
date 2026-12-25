@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.3
+- Recipes say when to start: pick when you want dinner ready and it shows the time to start by.
+- Adding a photo the slideshow already has is skipped even when it comes from another phone, or as a smaller or re-saved copy. Similar shots taken moments apart are still kept.
+
 ## 0.13.2
 - Satellite picture: when one of the U.S. Geological Survey's picture services is down, the panel uses another. If only a blurrier picture is available, it says so.
 

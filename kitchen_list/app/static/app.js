@@ -712,6 +712,14 @@ async function setWake(on, quiet = false) {
   }
 }
 
+// When to start a recipe that takes `mins` so it's ready at `ready` ("17:00"). `now` is minutes since midnight.
+function startBy(ready, mins, now) {
+  const say = (m) => { m = ((m % 1440) + 1440) % 1440; const h = Math.floor(m / 60); return `${h % 12 || 12}:${String(m % 60).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`; };
+  const [h, m] = ready.split(":").map(Number), end = h * 60 + m, start = end - mins, back = Math.ceil(-start / 1440);
+  return { at: say(start) + (back > 1 ? `, ${back} days before` : back > 0 ? " the day before" : ""), late: now > start && now < end ? `That's already past. If you start now, it's ready about ${say(now + mins)}${now + mins >= 1440 ? " tomorrow" : ""}.` : "" };
+}
+const readyBy = { get: () => { const t = localStorage.getItem("readyBy"); return /^\d\d:\d\d$/.test(t) ? t : "17:00"; }, set: (t) => localStorage.setItem("readyBy", t) };  // Kitchen List and Family Panel share this
+
 async function renderRecipe(id) {
   $("#view").innerHTML = `<div class="empty">Loading…</div>`;
   let r;
@@ -750,6 +758,8 @@ async function renderRecipe(id) {
     ${r.image ? `<div class="recipe-hero"><img src="images/${esc(r.image)}" alt=""></div>` : ""}
     <h1 class="recipe-title">${esc(r.title)}</h1>
     ${facts.length ? `<ul class="facts">${facts.join("")}</ul>` : ""}
+    ${recipeTime(r) ? `<div class="ready"><label>Ready by <input type="time" id="ready" value="${readyBy.get()}"></label><p role="status" id="start-by"></p></div>`
+      : `<p class="recipe-desc">Add prep and cook times to see when to start. <a href="#/recipe/${r.id}/edit">Edit recipe</a></p>`}
     ${r.description ? `<p class="recipe-desc">${esc(r.description)}</p>` : ""}
     ${r.source_url ? `<p class="source">From <a href="${esc(r.source_url)}" target="_blank" rel="noopener">${esc(new URL(r.source_url, location.href).hostname.replace(/^www\./, ""))}</a></p>` : ""}
     ${r.tags.length ? `<div class="tags">${r.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>` : ""}
@@ -769,6 +779,18 @@ async function renderRecipe(id) {
         : `<li>${esc(s)}</li>`).join("")}</ol>` : ""}
     ${r.notes ? `<h2 class="section-h">Notes</h2><p class="notes">${esc(r.notes)}</p>` : ""}
     <label class="toggle"><input type="checkbox" id="wake"> Keep the screen on while cooking</label>`;
+
+  const ready = $("#ready");
+  const paintStart = () => {
+    const d = new Date(), s = ready.value && startBy(ready.value, recipeTime(r), d.getHours() * 60 + d.getMinutes());
+    const html = s ? `Start by <b>${s.at}</b>${s.late ? `<small>${s.late}</small>` : ""}` : "Pick a time";
+    if ($("#start-by").innerHTML !== html) $("#start-by").innerHTML = html;
+  };
+  if (ready) {
+    paintStart();
+    ready.addEventListener("input", () => { if (ready.value) readyBy.set(ready.value); paintStart(); });
+    const tick = setInterval(() => (ready.isConnected ? paintStart() : clearInterval(tick)), 20000);
+  }
 
   const paintBtn = () => {
     const b = $("#add-ings");

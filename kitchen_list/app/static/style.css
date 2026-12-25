@@ -187,6 +187,13 @@ a { color: inherit; }
 .facts { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; padding: 0; list-style: none; }
 .facts li { background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; font-size: 15px; }
 .facts b { font-weight: 800; }
+.ready { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin: 12px 0; padding: 12px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; }
+.ready label { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+.ready input { min-height: 44px; padding: 0 10px; font: inherit; color: var(--ink); background: var(--paper); border: 2px solid var(--line); border-radius: 10px; }
+.ready input:focus { border-color: var(--sign); outline: none; }
+.ready p { margin: 0; font-size: 18px; }
+.ready p b { font-weight: 800; }
+.ready small { display: block; color: var(--muted); font-size: 15px; }
 .recipe-desc { color: var(--muted); max-width: 65ch; }
 .source { font-size: 15px; color: var(--muted); word-break: break-all; }
 .section-h { font-size: 21px; font-weight: 800; margin: 26px 0 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }

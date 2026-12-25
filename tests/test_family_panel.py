@@ -281,6 +281,26 @@ def test_slideshow_photos(env):
     assert env.get("/api/state").json()["photos"]["count"] == 1
 
 
+def test_the_same_photo_saved_another_way(tmp_path):
+    code = """import io
+from PIL import Image, ImageDraw
+from panel import photos
+def save(img, **kw):
+    out = io.BytesIO(); img.save(out, "JPEG", **kw); return out.getvalue()
+def scene(x):
+    img = Image.effect_mandelbrot((1600, 1200), (-2, -1.2, 1, 1.2), 60).convert("RGB")
+    ImageDraw.Draw(img).ellipse((x, 500, x + 260, 760), fill="#c33"); return img
+a = photos.Photos(); shot = scene(600)
+print(a.add(save(shot, quality=95)), a.add(save(shot, quality=60)), a.add(save(shot.resize((1000, 750)), quality=80)))
+a = photos.Photos()  # remembers after a restart
+print(a.add(save(shot, quality=70)), a.add(save(scene(640))), a.add(save(shot.crop((200, 100, 1400, 1000)))))
+a.remove({a.ids[0]})
+print(a.add(save(shot, quality=70)), len(a.ids), len(list(photos.FOLDER.glob("*.webp"))))"""
+    out = subprocess.run([sys.executable, "-c", code], cwd=run_panel.ROOT / "family_panel", capture_output=True, text=True,
+                         env={**__import__("os").environ, "DATA_DIR": str(tmp_path)})
+    assert out.stdout.split() == "True False False False True True True 3 3".split(), out.stdout + out.stderr
+
+
 def test_slideshow_photos_survive_a_restart(tmp_path):
     code = """import io
 from PIL import Image

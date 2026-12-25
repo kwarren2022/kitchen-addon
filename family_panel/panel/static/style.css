@@ -302,6 +302,11 @@ html:has(#idle:not([hidden])) { overflow: hidden; }  /* no bright scroll bar in 
 .tools.choosing { position: sticky; top: 0; z-index: 2; margin: 0 0 12px; padding: 8px 0; background: var(--paper); }
 .btn:disabled { opacity: .5; }
 .see { display: block; width: 100%; max-height: calc(62vh / var(--z)); object-fit: contain; border-radius: 14px; margin-bottom: 12px; }
+.ready { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin: 0 0 14px; }
+.ready label { display: flex; align-items: center; gap: 10px; font-weight: 700; white-space: nowrap; }
+.ready input { width: auto; margin: 0; min-height: 48px; padding: 0 10px; font: inherit; color: var(--ink); background: var(--paper); border: 2px solid var(--line); border-radius: 10px; }
+.ready p { margin: 0; font-size: 18px; }
+.ready small { display: block; color: var(--muted); }
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 6px; }
 .tiles button { position: relative; padding: 0; border-radius: 8px; overflow: hidden; background: var(--surface); aspect-ratio: 1; }
 .tiles img { display: block; width: 100%; height: 100%; object-fit: cover; }

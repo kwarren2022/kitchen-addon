@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.9.0
+- Recipes say when to start: pick when you want it ready and the page shows the time to start by. It uses the total time, or prep plus cook when there's no total, and remembers the time you picked.
+
 ## 0.8.0
 - A Family button at the bottom goes to Family Panel, when that app is installed too.
 

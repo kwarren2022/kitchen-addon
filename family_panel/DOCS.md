@@ -78,6 +78,9 @@ nothing; **Exit** brings the panel back.
 To delete one, tap it on the Photos page and choose **Delete**. For several, choose **Delete photos** and tap each one.
 Deleting needs the grown-up PIN, and never touches the copies on your phone or in iCloud.
 
+Photos already in the slideshow are skipped, even when they come from another phone or as a smaller copy, so it's fine to pick
+the same ones again. A cropped or edited version counts as a new photo.
+
 ## Shortcuts on Today
 
 **3D house** opens the house plan, once one is loaded. **Kitchen** opens Kitchen List on its Recipes page, with its Cook and
