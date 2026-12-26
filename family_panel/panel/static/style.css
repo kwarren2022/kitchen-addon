@@ -330,6 +330,9 @@ html:has(#idle:not([hidden])) { overflow: hidden; }  /* no bright scroll bar in 
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 6px; }
 .tiles button { position: relative; padding: 0; border-radius: 8px; overflow: hidden; background: var(--surface); aspect-ratio: 1; }
 .tiles img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.tiles small { position: absolute; left: 4px; bottom: 4px; max-width: calc(100% - 8px); padding: 2px 6px; border-radius: 6px; background: #000c; color: #fff; font-size: 12px; line-height: 1.3; font-weight: 700; }
+.seg.lacking { display: flex; width: fit-content; max-width: 100%; margin: 0 0 12px; }
+.seg.lacking button { min-width: 0; }
 .tiles [aria-pressed="true"]::after { content: ""; position: absolute; inset: 0; border: 4px solid var(--sticker); border-radius: 8px; }
 .tiles [aria-pressed="true"] img { opacity: .45; }
 

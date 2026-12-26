@@ -8,7 +8,7 @@ import logging
 import os
 import re
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageOps, ImageStat
@@ -53,20 +53,29 @@ def details(exif: Image.Exif) -> dict[str, str]:
         pass
     try:
         gps = exif.get_ifd(0x8825)
-        lat, lon = (sum(float(v) / 60 ** i for i, v in enumerate(gps[n])) * (-1 if str(gps[n - 1])[:1] in "SW" else 1) for n in (2, 4))
+        lat, lon = (sum(float(v) / 60 ** i for i, v in enumerate(gps[n])) * (-1 if str(gps[n - 1])[:1] in ("S", "W") else 1) for n in (2, 4))
         town = places.town(lat, lon)
         if town:
             out["place"] = town
+        if "taken" not in out:  # the satellites' own clock is in London time, so shift it to about the time there
+            y, m, d = re.match(r"(\d{4})[:-](\d\d)[:-](\d\d)", str(gps[29])).groups()
+            there = datetime(int(y), int(m), int(d), *(int(v) for v in gps[7])) + timedelta(hours=lon / 15)
+            if date(1980, 1, 1) <= there.date() <= date.today() + timedelta(days=1):
+                out["taken"] = there.date().isoformat()
     except Exception:  # noqa: BLE001
         pass
     return out
+
+
+def tiny(tile: Image.Image) -> Image.Image:
+    return tile.convert("RGB").resize((24, 24), Image.Resampling.BOX)
 
 
 def look(tile: Path) -> Image.Image | None:
     """A tiny copy, for telling whether two files are the same picture."""
     try:
         with Image.open(tile) as img:
-            return img.convert("RGB").resize((24, 24), Image.Resampling.BOX)
+            return tiny(img)
     except (OSError, ValueError):
         return None
 
@@ -124,30 +133,37 @@ class Photos:
             return None
         return FOLDER / f"{photo_id}.{'webp' if tile else 'jpg'}"
 
-    def add(self, data: bytes, exif: bytes = b"") -> str:
+    def _twin(self, tile: Image.Image) -> str | None:
+        """The photo in the slideshow that is this same picture."""
+        for i in self.ids:
+            if i not in self.looks:
+                self.looks[i] = look(FOLDER / f"{i}.webp")
+        new = tiny(tile)
+        return next((i for i, old in self.looks.items() if old and same(new, old)), None)
+
+    def add(self, data: bytes, exif: bytes = b"", only_fill: bool = False) -> tuple[str, dict[str, str]]:
         """"new", or when the slideshow already has it, even from another phone or in another size: "filled" if this copy
         says when or where it was taken and that wasn't known yet, otherwise "had". exif is the photo's own details, for a copy
-        that was made smaller without them. The saved copy holds none."""
+        that was made smaller without them. The saved copy holds none. With only_fill, a photo it doesn't have is "unknown"
+        and isn't added; a very small copy is enough to tell. Also returns what is now known about the photo."""
         digest = hashlib.sha256(data).hexdigest()[:16]
         facts = self._facts(data, exif)
         for i in self.ids:
             if i.endswith(digest):
-                return "filled" if self._fill(i, facts) else "had"
+                return "filled" if self._fill(i, facts) else "had", self.about.get(i, {})
         img, icc = smaller(data)
+        square = ImageOps.fit(img, (TILE, TILE))
+        twin = self._twin(square)
+        if twin:
+            return "filled" if self._fill(twin, facts) else "had", self.about.get(twin, {})
+        if only_fill:
+            return "unknown", {}
         photo_id = f"{int(time.time() * 1000):013d}-{digest}"
         FOLDER.mkdir(parents=True, exist_ok=True)
         tile = FOLDER / f"{photo_id}.webp"
-        ImageOps.fit(img, (TILE, TILE)).save(tile, "WEBP", quality=78, icc_profile=icc)
-        for i in self.ids:
-            if i not in self.looks:
-                self.looks[i] = look(FOLDER / f"{i}.webp")
-        new = look(tile)
-        twin = next((i for i, old in self.looks.items() if new and old and same(new, old)), None)
-        if twin:
-            tile.unlink(missing_ok=True)
-            return "filled" if self._fill(twin, facts) else "had"
         part = FOLDER / f"{photo_id}.part"
         try:
+            square.save(tile, "WEBP", quality=78, icc_profile=icc)
             img.save(part, "JPEG", quality=85, icc_profile=icc)
             part.replace(FOLDER / f"{photo_id}.jpg")  # only whole photos ever count
         except OSError:
@@ -155,12 +171,12 @@ class Photos:
                 f.unlink(missing_ok=True)
             raise
         self.ids = sorted([*self.ids, photo_id])
-        self.looks[photo_id] = new
+        self.looks[photo_id] = look(tile)
         if img.height > img.width * 1.1:
             self.tall.add(photo_id)
         if not self._fill(photo_id, facts):
             self.rev += 1
-        return "new"
+        return "new", self.about.get(photo_id, {})
 
     @staticmethod
     def _facts(data: bytes, exif: bytes) -> dict[str, str]:

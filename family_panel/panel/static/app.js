@@ -1342,17 +1342,21 @@ const VIEWS = {
   },
 
   Photos() {
-    const n = album.ids.length, ready = album.rev === S.photos.rev;
-    const tools = choosing && n;
-    const lack = (k) => album.ids.filter((i) => !album.about[i]?.[k]).length, dates = lack("taken"), towns = lack("place");
-    const phone = "On an iPhone, tap <b>Options</b> in the photo picker first and turn on <b>Location</b>, or the town is left out.";
+    const n = album.ids.length, ready = album.rev === S.photos.rev, tools = choosing && n;
+    const no = { place: album.ids.filter((i) => lacks(i, "place")), taken: album.ids.filter((i) => lacks(i, "taken")) };
+    if (only && !no[only].length) only = "";
+    const tab3 = (k, says) => `<button data-do="onlyphotos" data-k="${k}" aria-pressed="${only === k}">${says}</button>`;
+    const missing = no.place.length || no.taken.length;
     return `<header><h1>Photos</h1><button class="btn" data-do="tab" data-tab="House">‹ House</button></header>
       ${tools ? `<div class="btns tools choosing"><button class="btn" data-do="choose">Cancel</button><button class="btn danger" data-do="askremove"></button></div><p class="muted">Tap every photo you want to delete.</p>` : `<div class="btns tools"><button class="btn go" data-do="addphotos">Add photos</button>
+        ${missing ? '<button class="btn" data-do="fillphotos">Fill in dates and towns</button>' : ""}
         ${n ? '<button class="btn" data-do="slideshow">Start slideshow</button><button class="btn" data-do="choose">Delete photos</button>' : ""}</div>
+      ${sentSays ? `<div class="warn" role="status">${sentSays}</div>` : ""}
       <p class="muted">${n ? `${plural(n, "photo")}. Tap one to see it larger or delete it.` : ready ? "No photos yet. Open this page on your phone, tap Add photos, and pick as many as you like." : "Loading…"}
-        ${S.idle_minutes ? `They show on tablets and other large screens after ${plural(S.idle_minutes, "minute")} without a touch.` : "To have them start by themselves, set the idle minutes on this app's Configuration tab."}</p>
-      ${!ready ? "" : dates * 2 > n ? `<div class="warn"><b>${dates === n ? "These photos have" : `${plural(dates, "photo has", "photos have")}`} no date or place yet.</b> Tap Add photos and pick the same ones again to fill them in. None are added twice. ${phone}</div>` : !n || towns * 2 > n ? `<p class="muted">The slideshow shows the date and town each photo was taken. ${phone}</p>` : ""}`}
-      <div class="tiles">${[...album.ids].reverse().map((id) => `<button data-do="${tools ? "pickphoto" : "seephoto"}" data-id="${id}" aria-label="Photo added ${new Date(+id.slice(0, 13)).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}"><img alt="" loading="lazy" width="240" height="240" src="api/photos/${id}?thumb=1"></button>`).join("")}</div>`;
+        ${S.idle_minutes ? `They show on tablets and other large screens after ${plural(S.idle_minutes, "minute")} without a touch.` : "To have them start by themselves, set the idle minutes on this app's Configuration tab."}
+        ${sentSays || n && !missing ? "" : `The date and town show in the corner. ${LOCATION}, or the town is left out.`}</p>`}
+      ${missing ? `<div class="seg lacking" role="group" aria-label="Which photos to show">${tab3("", `All ${n}`)}${no.place.length ? tab3("place", `No town ${no.place.length}`) : ""}${no.taken.length ? tab3("taken", `No date ${no.taken.length}`) : ""}</div>` : ""}
+      <div class="tiles">${[...only ? no[only] : album.ids].reverse().map((id) => { const l = lacking(id); return `<button data-do="${tools ? "pickphoto" : "seephoto"}" data-id="${id}" aria-label="Photo, ${esc(caption(id) || `added ${new Date(+id.slice(0, 13)).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}`)}${l ? `, ${l.toLowerCase()}` : ""}"><img alt="" loading="lazy" width="240" height="240" src="api/photos/${id}?thumb=1">${l ? `<small>${l}</small>` : ""}</button>`; }).join("")}</div>`;
   },
 };
 
@@ -1394,43 +1398,78 @@ async function details(file) {
   } catch { /* the photo still goes, only without them */ }
   return new Uint8Array();
 }
-// Phones hold photos far larger than a wall tablet needs, so shrink them before sending. This also turns HEIC into JPEG.
-async function shrink(file) {
+const LOCATION = "On an iPhone, tap <b>Options</b> in the photo picker first and turn on <b>Location</b>";
+const lacks = (id, k) => !album.about[id]?.[k];
+const lacking = (id) => lacks(id, "taken") ? lacks(id, "place") ? "No date or town" : "No date" : lacks(id, "place") ? "No town" : "";
+let only = "";  // showing only the photos with no "place" or no date "taken"
+// Phones hold photos far larger than a wall tablet needs, so make them smaller before sending. This also turns HEIC into JPEG.
+async function copy(img, long, quality) {
+  const k = Math.min(1, long / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = Object.assign(document.createElement("canvas"), { width: Math.round(img.naturalWidth * k), height: Math.round(img.naturalHeight * k) });
+  const pen = c.getContext("2d");
+  pen.imageSmoothingQuality = "high";
+  pen.drawImage(img, 0, 0, c.width, c.height);
+  const out = await new Promise((r) => c.toBlob(r, "image/jpeg", quality));
+  c.width = c.height = 0;  // iPhones are slow to free this otherwise
+  return out;
+}
+async function sendPhoto(photo, more, fill) {
+  const headers = { "Content-Type": "application/octet-stream", "X-Details": String(more.length), ...(fill ? { "X-Only": "fill" } : {}) };
+  const r = await fetch("api/photos", { method: "POST", headers, body: new Blob([photo, more]) });
+  const out = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof out.detail === "string" ? out.detail : "Home Assistant didn't accept it.");
+  return out;
+}
+// Most of the time goes into sending, so a very small copy goes first: that's enough to tell whether the slideshow has the photo.
+async function onePhoto(file, fill) {
+  const more = await details(file);
+  if (fill && !more.length) return { did: "blank" };
   const url = URL.createObjectURL(file), img = new Image();
   try {
     img.src = url;
-    await img.decode();
-    const k = Math.min(1, 2048 / Math.max(img.naturalWidth, img.naturalHeight));
-    const c = Object.assign(document.createElement("canvas"), { width: Math.round(img.naturalWidth * k), height: Math.round(img.naturalHeight * k) });
-    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-    const out = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.88));
-    c.width = c.height = 0;  // iPhones are slow to free this otherwise
-    return out || file;
-  } catch { return file; } finally { URL.revokeObjectURL(url); }
-}
-let sending = false;
-async function addPhotos(files) {
-  if (sending || !files.length) return;
-  sending = true;
-  let added = 0, had = 0, filled = 0, failed = 0, why = "";
-  for (const [i, f] of files.entries()) {
-    toast(`Adding ${i + 1} of ${files.length}. Keep this open.`, true);
-    try {
-      const more = await details(f), body = new Blob([await shrink(f), more]);
-      const r = await fetch("api/photos", { method: "POST", headers: { "Content-Type": "application/octet-stream", "X-Details": String(more.length) }, body });
-      const out = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(typeof out.detail === "string" ? out.detail : "Home Assistant didn't accept it.");
-      if (out.added) added++; else if (out.filled) filled++; else had++;
-    } catch (e) {
-      failed++;
-      why = e instanceof TypeError ? "The connection dropped." : e.message;
+    const opened = await img.decode().then(() => true, () => false);
+    const small = opened && album.ids.length ? await copy(img, 512, 0.85) : null;
+    if (small) {
+      const out = await sendPhoto(small, more, true);
+      if (out.did !== "unknown") return out;
     }
-  }
+    return await sendPhoto(opened && await copy(img, 2048, 0.88) || file, more, fill);
+  } finally { URL.revokeObjectURL(url); img.src = ""; }
+}
+let sending = false, fillOnly = false, sentSays = "";
+async function addPhotos(files, fill = false) {
+  if (sending || !files.length) return;
+  sending = true; sentSays = "";
+  const n = { new: 0, filled: 0, had: 0, unknown: 0, blank: 0, failed: 0, townless: 0 };
+  let next = 0, done = 0, why = "";
+  const say = () => toast(`${fill ? "Checked" : "Sent"} ${done} of ${files.length}. Keep this open.`, true);
+  const lane = async () => {
+    while (next < files.length) {
+      const f = files[next++];
+      try {
+        const out = await onePhoto(f, fill);
+        n[out.did]++;
+        if (["new", "filled", "had"].includes(out.did) && !out.place) n.townless++;
+      } catch (e) {
+        n.failed++;
+        why = e instanceof TypeError ? "The connection dropped." : e.message;
+      }
+      done++; say();
+    }
+  };
+  say();
+  await Promise.all([lane(), lane()]);  // two at a time: more would fill an older phone's memory
   sending = false;
-  toast([added || !had && !filled && !failed ? `Added ${plural(added, "photo")}.` : "", filled ? `Filled in the date or place for ${filled} already there.` : "", had ? `Skipped ${had} already there.` : "", failed ? `${failed} didn't go. ${why}` : ""].filter(Boolean).join(" "));
+  toast(n.new ? `Added ${plural(n.new, "photo")}` : "Done");
+  sentSays = [n.new || !fill && !n.filled && !n.had && !n.failed ? `<b>Added ${plural(n.new, "photo")}.</b>` : "", n.filled ? `<b>Filled in ${plural(n.filled, "photo")}.</b>` : "",
+    n.had ? `${n.had} already there, with nothing new to fill in.` : "", n.blank ? `${n.blank} had no date or location in ${n.blank === 1 ? "it" : "them"}.` : "",
+    n.unknown ? `${n.unknown} ${n.unknown === 1 ? "isn't" : "aren't"} in the slideshow, so nothing was done with ${n.unknown === 1 ? "it" : "them"}.` : "",
+    n.townless ? `<b>${n.townless} came without a location</b>, so ${n.townless === 1 ? "it has" : "they have"} no town. ${LOCATION}, then pick ${n.townless === 1 ? "it" : "them"} again. A photo saved without a location stays without a town.` : "",
+    n.failed ? `${n.failed} didn't go. ${esc(why)}` : ""].filter(Boolean).join(" ");
+  draw();
   refresh(false);
 }
-$("#pick").addEventListener("change", (e) => { const files = [...e.target.files]; e.target.value = ""; addPhotos(files); });
+$("#pick").addEventListener("change", (e) => { const files = [...e.target.files]; e.target.value = ""; addPhotos(files, fillOnly); });
 
 let lastHtml = "";
 function draw() {
@@ -1451,7 +1490,7 @@ function draw() {
   }
   if (tab === "Photos") {
     showPicked();
-    if (album.rev !== S.photos.rev) loadAlbum().then(() => { if (album.rev === S.photos.rev) draw(); }, (e) => toast(e.message));
+    if (album.rev !== S.photos.rev && !sending) loadAlbum().then(() => { if (album.rev === S.photos.rev) draw(); }, (e) => toast(e.message));
   }
   watchTiles();
   drawKeys();
@@ -1719,7 +1758,7 @@ function goTo(path) {  // move Home Assistant itself to another sidebar page
 // ---- taps -------------------------------------------------------------------
 const findJob = (id) => S.upkeep.jobs.find((j) => j.id === id);
 const ACT = {
-  tab: (d) => { tab = d.tab; plan.editing = false; plan.show = "lights"; plan.placing = plan.lot = duct.draft = null; choosing = false; picked.clear(); history.replaceState(null, "", "#" + tab); scrollTo(0, 0); draw(); if (tab === "Calendar") refresh(); },
+  tab: (d) => { tab = d.tab; only = ""; if (!sending) sentSays = ""; plan.editing = false; plan.show = "lights"; plan.placing = plan.lot = duct.draft = null; choosing = false; picked.clear(); history.replaceState(null, "", "#" + tab); scrollTo(0, 0); draw(); if (tab === "Calendar") refresh(); },
   close: () => sheet.close(),
   watch: () => openDoor(),
   cam: (d) => openDoor(0, S.cameras.find((c) => c.id === d.id)),
@@ -1908,11 +1947,16 @@ const ACT = {
     await new Promise((r) => setTimeout(r, 1500));  // give the thermostat time to report back
     if (wantedTemp === t) { wantedTemp = null; refresh(false); }
   },
-  addphotos: () => { if (sending) toast("Still adding the last ones", true); else $("#pick").click(); },
+  addphotos: () => { if (sending) return toast("Still sending the last ones"); fillOnly = false; $("#pick").click(); },
+  fillphotos: () => sending ? toast("Still sending the last ones") : open(`<h1>Fill in dates and towns</h1><p>Pick photos that are already in the slideshow, from the phone that has them. Only what's missing is filled in and nothing is added, so it's fine to pick too many.</p>
+    <div class="warn">${LOCATION}. Without that, iPhones leave the location out.</div>
+    <div class="btns"><button class="btn" data-do="close">Cancel</button><button class="btn go" data-do="fillpick">Pick photos</button></div>`, true),
+  fillpick: () => { sheet.close(); fillOnly = true; $("#pick").click(); },
+  onlyphotos: (d) => { only = d.k; draw(); },
   slideshow: () => showIdle(true),
   pickphoto: (d) => { if (!picked.delete(d.id)) picked.add(d.id); showPicked(); },
   choose: () => { choosing = !choosing; picked.clear(); draw(); },
-  seephoto: (d) => open(`<img class="see" alt="" src="api/photos/${d.id}">${caption(d.id) ? `<p><b>${esc(caption(d.id))}</b></p>` : ""}<p class="muted">Added ${new Date(+d.id.slice(0, 13)).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}</p>
+  seephoto: (d) => open(`<img class="see" alt="" src="api/photos/${d.id}"><p><b>${esc([caption(d.id), lacking(d.id)].filter(Boolean).join(" · "))}</b></p><p class="muted">Added ${new Date(+d.id.slice(0, 13)).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}</p>
     <div class="btns"><button class="btn" data-do="close">Close</button><button class="btn danger" data-do="askremove" data-id="${d.id}">Delete</button></div>`),
   askremove: (d) => {
     doomed = d.id ? [d.id] : [...picked];

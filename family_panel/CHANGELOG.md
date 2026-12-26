@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.16.1
+- Photos page: a photo with no date or no town says so on its picture, and you can show only those.
+- Fill in dates and towns is its own button. It never adds a photo, so you can pick as many as you like, and it's much quicker because only a tiny copy is sent. Adding photos the slideshow already has is quicker too.
+- When it's done, the page says how many photos came without a location, so you know to turn that on in the iPhone's photo picker.
+- A photo with a location but no date now gets its date from the location's own clock.
+
 ## 0.16.0
 - Slideshow: each photo shows the date it was taken and the town, in small letters in its corner. On an iPhone, turn on Location under Options in the photo picker to include the town.
 - For photos already in the slideshow, pick the same ones again under Add photos. That fills in their dates and towns without adding them twice.

@@ -30,7 +30,7 @@ from .house import SWITCHED, House, Kind, Model, Point, kind_of
 from .photos import MAX_BYTES, MOST, NotAPhoto, Photos
 from .upkeep import MOST as MOST_JOBS, Upkeep, should_tell
 
-VERSION = "0.16.0"
+VERSION = "0.16.1"
 STATIC_DIR = Path(__file__).parent / "static"
 INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
 CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
@@ -1624,6 +1624,14 @@ async def photo(name: str, thumb: bool = False):
 
 # ---- photos for the slideshow --------------------------------------------------------
 
+photo_news: asyncio.Task | None = None
+
+
+async def tell_about_photos():
+    await asyncio.sleep(2)  # hundreds can come in a row, and every screen fetches the whole list each time it hears of a change
+    await hub.changed()
+
+
 @app.get("/api/photos")
 async def photo_list():
     return {"rev": photos.rev, "ids": photos.ids, "tall": sorted(photos.tall), "about": photos.about}
@@ -1640,19 +1648,21 @@ async def add_photo(request: Request):
     size = request.headers.get("X-Details", "")
     size = int(size) if re.fullmatch(r"\d{1,5}", size) and int(size) < len(data) else 0
     data, exif = bytes(data[:len(data) - size]), bytes(data[len(data) - size:])
+    only_fill = request.headers.get("X-Only") == "fill"
     async with adding:
-        if len(photos.ids) >= MOST:
+        if len(photos.ids) >= MOST and not only_fill:
             raise fail(f"The slideshow is full at {MOST} photos. Remove some first.", 409)
         try:
-            did = await asyncio.to_thread(photos.add, data, exif)
+            did, about = await asyncio.to_thread(photos.add, data, exif, only_fill)
         except NotAPhoto:
             raise fail("That isn't a photo this app can open.", 415) from None
         except OSError as exc:
             log.warning("Couldn't save a photo: %s", exc)
             raise fail("Couldn't save the photo. Home Assistant may be out of space.", 507) from exc
-    if did != "had":
-        await hub.changed()
-    return {"added": did == "new", "filled": did == "filled"}
+    global photo_news
+    if did in ("new", "filled") and (photo_news is None or photo_news.done()):
+        photo_news = asyncio.create_task(tell_about_photos())
+    return {"did": did, "taken": "taken" in about, "place": "place" in about}
 
 
 class PhotoIds(BaseModel):

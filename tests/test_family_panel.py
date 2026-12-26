@@ -301,10 +301,10 @@ def test_slideshow_photos(env):
     first = jpeg("red", exif=exif)
     assert b"SecretCam" in first
     assert env.get("/api/photos").json()["ids"] == [] and env.get("/api/state").json()["photos"]["count"] == 0
-    assert env.post("/api/photos", content=first).json() == {"added": True, "filled": False}
-    assert env.post("/api/photos", content=first).json() == {"added": False, "filled": False}  # picked twice
+    assert env.post("/api/photos", content=first).json() == {"did": "new", "taken": False, "place": False}
+    assert env.post("/api/photos", content=first).json()["did"] == "had"  # picked twice
     time.sleep(0.01)
-    assert env.post("/api/photos", content=jpeg("blue", (300, 200))).json()["added"]
+    assert env.post("/api/photos", content=jpeg("blue", (300, 200))).json()["did"] == "new"
     assert env.post("/api/photos", content=b"not a photo").status_code == 415
     assert env.post("/api/photos", content=b"").status_code == 415
     assert env.post("/api/photos", content=bytes(26 * 1024 * 1024)).status_code == 413
@@ -349,19 +349,29 @@ def test_photos_show_when_and_where_they_were_taken(env):
         return env.post("/api/photos", content=photo + details, headers={"X-Details": str(len(details)), **headers}).json()
     about = lambda: [env.get("/api/photos").json()["about"].get(i, {}) for i in env.get("/api/photos").json()["ids"]]  # noqa: E731
 
-    assert send(shot(0))["added"] and about() == [{}]
-    assert send(shot(0), facts("2024:07:04 18:30:00")) == {"added": False, "filled": True}  # the same photo, picked again
+    assert send(shot(0))["did"] == "new" and about() == [{}]
+    assert send(shot(0), facts("2024:07:04 18:30:00")) == {"did": "filled", "taken": True, "place": False}  # the same photo, picked again
     assert about() == [{"taken": "2024-07-04"}]
-    assert send(shot(0), facts("2020:01:01 00:00:00", denver)) == {"added": False, "filled": True}  # only what was missing
+    assert send(shot(0), facts("2020:01:01 00:00:00", denver)) == {"did": "filled", "taken": True, "place": True}  # only what was missing
     assert about() == [{"taken": "2024-07-04", "place": "Denver, CO"}]
-    assert send(shot(0), facts("2024:07:04 18:30:00", denver)) == {"added": False, "filled": False}
+    assert send(shot(0), facts("2024:07:04 18:30:00", denver))["did"] == "had"
     time.sleep(0.01)
-    assert send(shot(300, facts("2019:05:06 07:08:09", paris)))["added"]  # sent as it is, details and all
+    assert send(shot(300, facts("2019:05:06 07:08:09", paris)))["did"] == "new"  # sent as it is, details and all
     assert about()[1] == {"taken": "2019-05-06", "place": "Paris, France"}
     for i, bad in enumerate([facts("0000:00:00 00:00:00", ("N", (0, 0, 0), "E", (0, 0, 0))), facts("2999:01:01 00:00:00"), b"Exif\0\0MM\0*junk"]):
         time.sleep(0.01)
-        assert send(shot(500 + 60 * i), bad)["added"] and about()[-1] == {}
-    assert send(shot(80), **{"X-Details": "99999"})["added"] and send(shot(150), **{"X-Details": "nope"})["added"]
+        assert send(shot(500 + 60 * i), bad)["did"] == "new" and about()[-1] == {}
+    assert send(shot(80), **{"X-Details": "99999"})["did"] == "new" and send(shot(150), **{"X-Details": "nope"})["did"] == "new"
+    # A tiny copy is enough to fill one in, and never adds one.
+    tiny = io.BytesIO()
+    small = Image.open(io.BytesIO(shot(80))); small.thumbnail((512, 512)); small.save(tiny, "JPEG", quality=85)
+    count = len(about())
+    assert send(tiny.getvalue(), facts(None, denver), **{"X-Only": "fill"}) == {"did": "filled", "taken": False, "place": True}
+    assert send(shot(220), facts("2024:07:04 18:30:00"), **{"X-Only": "fill"}) == {"did": "unknown", "taken": False, "place": False}
+    clock = Image.Exif()
+    clock.get_ifd(0x8825).update({1: "N", 2: denver[1], 3: "W", 4: denver[3], 7: (2, 30, 0), 29: "2024:07:05"})  # 2:30 AM in London is the evening before
+    assert send(shot(150), clock.tobytes(), **{"X-Only": "fill"})["did"] == "filled" and len(about()) == count
+    assert {"taken": "2024-07-04", "place": "Denver, CO"} == about()[-1]
     saved = env.get(f"/api/photos/{env.get('/api/photos').json()['ids'][0]}").content
     assert not Image.open(io.BytesIO(saved)).getexif()
     assert not any(k in str(env.get("/api/photos").json()["about"]) for k in ("39.7", "104", "48.8"))  # never the exact spot
@@ -390,7 +400,7 @@ def scene(x):
     img = Image.effect_mandelbrot((1600, 1200), (-2, -1.2, 1, 1.2), 60).convert("RGB")
     ImageDraw.Draw(img).ellipse((x, 500, x + 260, 760), fill="#c33"); return img
 a = photos.Photos(); shot = scene(600)
-add = lambda data: a.add(data) == "new"
+add = lambda data: a.add(data)[0] == "new"
 print(add(save(shot, quality=95)), add(save(shot, quality=60)), add(save(shot.resize((1000, 750)), quality=80)))
 a = photos.Photos()  # remembers after a restart
 print(add(save(shot, quality=70)), add(save(scene(640))), add(save(shot.crop((200, 100, 1400, 1000)))))

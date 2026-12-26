@@ -75,7 +75,10 @@ starts them right away on any screen. Set the tablet itself to stay awake.
 The day each photo was taken, and the town, show in small letters in its corner. On an iPhone, tap **Options** in the photo
 picker and turn on **Location** before choosing photos, or the town is left out; Android phones often leave it out too. The app
 looks the town up in a list of its own, so no location is sent to anyone, and keeps only the town's name, not the exact spot.
-Photos added before version 0.16.0 have neither: pick the same ones again and only their dates and towns are filled in.
+
+On the Photos page, a photo with no date or town is marked, and **No town** and **No date** show only those. To fill them in, tap
+**Fill in dates and towns** and pick the same photos again. It never adds a photo, so picking too many is fine. A photo that was
+saved without a location, such as a screenshot or one from a text message, stays without a town.
 
 US town outlines are from the Census Bureau. Towns elsewhere are the nearest of 15,000 people or more, from
 [GeoNames](https://www.geonames.org) (CC BY 4.0).
