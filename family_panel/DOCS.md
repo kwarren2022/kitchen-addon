@@ -102,8 +102,8 @@ is easier on the tablet. Many recorders squeeze that stream; `wide: true` stretc
 ## 3D house
 
 **House → 3D house** shows your home from above. Drag to turn it and pinch to zoom. Tap a device to use it, or a room to
-switch all the lights marked in it. **Devices**, **Fresh air**, **Temperatures** and **Vents** at the top change what the
-same picture shows.
+switch all the lights marked in it. **Devices**, **Temps and vents** and **Fresh air** at the top change what the same
+picture shows.
 
 **Add house plan** takes a `house.json` file with the walls and rooms. It stays in this app's data on your Home Assistant.
 **Mark devices → Replace plan** swaps it for a newer one and keeps your devices where they are.
@@ -119,37 +119,44 @@ your own picture from straight above, such as your survey. Then tap two corners 
 to fit. **Draw the property line** by tapping its corners. It all stays in this app's data. A line you draw is a guide, not a survey.
 
 **Fresh air** shows where outside air would go. Tap a window or door in the picture to open or close it there, and tap a
-room to try an exhaust fan. **Wind** uses the wind from your weather entity, or any you choose. Set which way the front door
+room to try an exhaust fan. It uses the wind from your weather entity, or tap the weather to choose any. Set there which way the front door
 faces once (grown-up PIN), or the wind will come from the wrong side. It opens nothing in the real house.
 
 It's an estimate for comparing choices: each room counts as one evenly mixed space, windows open halfway, and trees,
 neighboring houses and stairs are left out.
 
-**Temperatures** estimates how warm each room would settle with that wind, the outside temperature and the
-thermostat's setting. Wind pushes cold air in on the side it hits and strips heat from the glass there, so those rooms run
-cooler. **Window quality** (grown-up PIN) sets the glass and how well it seals for the house; tap a room to give it its own.
-It assumes the vents would keep the rooms even on a calm day, and leaves out sunshine. With the system off it looks about
-3 hours ahead.
-
 **Plan view** shows the floor flat, from straight above: drag to move, scroll or pinch to zoom in on a spot. Marking
 devices or vents starts in it.
 
-**Vents** shares out your system's air. Tap **Mark vents**, then **Add supply** or **Add return**, and tap where it
-is. Give its height on the wall, the grille's size, the pipe behind it and its damper; vents on one damper share it. Set the
-system's size in tons. The page then compares what each room gets with what it needs, from its outside walls, windows and
-temperature, and suggests dampers to turn. Temperatures come from sensors marked on the plan, or listed in `temperatures`
-under the same name as a room. The panel can't move a damper: turn it by hand, then note its new position.
+**Temps and vents** estimates how warm each room settles, with the wind, the outside temperature, the windows and the vents all
+counted together, and lists what to turn to even the rooms out:
 
-**Note the shutters** lists every supply, so you can walk around and note how far the shutter in each grille is open. Without
-a note it counts as open. A shutter only gets advice where its pipe has no damper of its own, because a half-shut grille is
-noisier than a damper.
+- **Vents to change:** the most helpful first, with where each damper or shutter is now, where to turn it, and what that does to
+  the room. The numbers match the yellow ones on the picture. Turn it by hand, then tap it and **Done** (grown-up PIN). The
+  panel can't move a damper.
+- **What turning vents can't fix:** bigger jobs, such as a larger pipe, a second supply or sealing drafts, each tried in the same
+  estimate. A room whose sensor reads far from what its settings should give is listed as one to check.
+- **Rooms:** coldest first, now and after the changes. Tap one for its air, its vents, its windows and which wind suits it.
+
+**Now** and **After** color the picture either way. Tap the weather to try a windy night or another temperature, and **Heating** to
+switch to cooling or off. With the system off it looks about 3 hours ahead. The list can change with the weather, so go by a
+day that is typical for the season.
+
+Tap **Mark vents**, then **Add supply** or **Add return**, and tap where it is. Give its height on the wall, the grille's size, the
+pipe behind it and its damper; vents on one damper share it. Under **Your setup**, set the system's size in tons, the kind of
+**Windows** (tap a room to give it its own), and note how far each shutter is open. Without a note a shutter counts as open.
+Where a pipe has its own damper, the shutter is best left open, because a half-shut grille is noisier.
+
+Room sensors make the estimate better: mark one on the plan, or list it in `temperatures` under the same name as a room. The
+estimate is matched to them in the present weather. After turning vents, give the rooms a day before going by the list again.
 
 **Mark vents → Furnace and ducts** places the furnace and draws the main ducts: tap the start, each corner and the end,
 then **Finish duct** and give its size. The pipe from a duct to each vent is drawn as a straight guess and used for the
 distance. Ducts show on every floor.
 
-It assumes ordinary bends and no leaks. An air speed reading at every supply (feet a minute, from an inexpensive
-airflow meter) replaces most of the guessing.
+It assumes ordinary bends and no leaks, a basement that is below ground, and the thermostat's setting as the average of the
+living floor. It leaves out sunshine, except for an ordinary sunny afternoon when cooling. An air speed reading at every supply
+(feet a minute, from an inexpensive airflow meter) replaces most of the guessing.
 
 ## Doorbell
 

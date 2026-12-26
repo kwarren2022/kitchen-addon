@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.14.0
+- 3D house: Temperatures and Vents are one view, Temps and vents. The wind, the windows and the vents now count together, so turning a damper or a windy day changes every room's estimate.
+- It opens with a numbered list of what to turn, most helpful first: each damper or shutter, from where to where, and what that does to its room. The numbers are on the plan too. Tap one when it's done, or note them all at once.
+- Now and After show the rooms as they are and as they would be.
+- Below the list: what turning vents can't fix, such as a larger pipe, a second supply or sealing drafts, and a room to check when its sensor disagrees with its settings.
+- The estimate is matched to your room sensors, and now includes the basement.
+
 ## 0.13.3
 - Recipes say when to start: pick when you want dinner ready and it shows the time to start by.
 - Adding a photo the slideshow already has is skipped even when it comes from another phone, or as a smaller or re-saved copy. Similar shots taken moments apart are still kept.

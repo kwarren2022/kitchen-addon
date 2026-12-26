@@ -30,7 +30,7 @@ from .house import SWITCHED, House, Kind, Model, Point, kind_of
 from .photos import MAX_BYTES, MOST, NotAPhoto, Photos
 from .upkeep import MOST as MOST_JOBS, Upkeep, should_tell
 
-VERSION = "0.13.3"
+VERSION = "0.14.0"
 STATIC_DIR = Path(__file__).parent / "static"
 INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
 CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
@@ -192,7 +192,7 @@ def fail(message: str, status: int = 400) -> HTTPException:
 @app.get("/", response_class=HTMLResponse)
 async def index():
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    stamp = max(int((STATIC_DIR / f).stat().st_mtime) for f in ("app.js", "air.js", "vents.js", "warmth.js", "house.js", "style.css"))
+    stamp = max(int((STATIC_DIR / f).stat().st_mtime) for f in ("app.js", "air.js", "vents.js", "warmth.js", "comfort.js", "house.js", "style.css"))
     return HTMLResponse(html.replace("__VERSION__", f"{VERSION}-{stamp}"), headers={"Cache-Control": "no-cache"})
 
 
@@ -321,7 +321,7 @@ def snapshot() -> dict:
                      "online": ha.state(c["entity"]) is not None} for c in opts["cameras"]],
         "doorbell": doorbell.out(ha), "kitchen_panel": KITCHEN_PANEL, "photos": {"count": len(photos.ids), "rev": photos.rev},
         "upkeep": upkeep.out(),
-        "house": {"rev": house.rev, "front": house.front, "vents": house.vents, "windows": house.windows, "yard": house.yard, "lot": house.lot, "marks": [{**m, "state": ha.state(m["entity"]), "unit": ha.attr(m["entity"], "unit_of_measurement") or ""}
+        "house": {"rev": house.rev, "front": house.front, "vents": {k: v for k, v in house.vents.items() if k != "turned"}, "settling": house.settling(), "windows": house.windows, "yard": house.yard, "lot": house.lot, "marks": [{**m, "state": ha.state(m["entity"]), "unit": ha.attr(m["entity"], "unit_of_measurement") or ""}
                                               for m in house.marks]},
     }
 
@@ -1126,6 +1126,7 @@ class VentIn(BaseModel):
 class DamperIn(BaseModel):
     name: str = Field(min_length=1, max_length=40)
     open: Literal[0, 25, 50, 75, 100]
+    turned: bool = False  # it was just moved there, rather than found there
 
 
 class SystemIn(BaseModel):
@@ -1177,7 +1178,9 @@ async def set_damper(damper_id: str, body: DamperIn):
     damper = house.find_damper(damper_id)
     if not damper:
         raise fail("That damper no longer exists.", 404)
-    damper.update(body.model_dump())
+    if body.turned and body.open != damper["open"]:
+        house.turning()
+    damper.update(body.model_dump(exclude={"turned"}))
     house.save_vents()
     await hub.changed()
     return damper
@@ -1185,6 +1188,7 @@ async def set_damper(damper_id: str, body: DamperIn):
 
 class ShuttersIn(BaseModel):
     positions: dict[str, Literal[0, 25, 50, 75, 100] | None] = Field(min_length=1, max_length=200)
+    turned: bool = False
 
 
 @app.put("/api/house/shutters")
@@ -1193,6 +1197,8 @@ async def set_shutters(body: ShuttersIn):
     grown_up()
     for vent_id in body.positions:
         vent_or_404(vent_id)
+    if body.turned:
+        house.turning()
     house.set_shutters(body.positions)
     await hub.changed()
     return {"ok": True}

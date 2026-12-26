@@ -21,6 +21,7 @@ Point = Annotated[list[Number], Field(min_length=2, max_length=2)]
 Ring = Annotated[list[Point], Field(min_length=3, max_length=2000)]
 Kind = Literal["light", "plug", "fan", "speaker", "temperature", "camera"]
 SWITCHED = ("light", "switch", "fan")  # what a tap may turn on and off
+SETTLES = 12 * 3600  # seconds until the rooms show what turning a vent did
 
 
 class Shape(BaseModel):
@@ -99,7 +100,7 @@ class House:
         except FileNotFoundError:
             pass
         except (OSError, ValueError, TypeError) as exc:
-            log.error("Couldn't read the kinds of window (%s). Set them again under Temperatures.", exc)
+            log.error("Couldn't read the kinds of window (%s). Set them again in the 3D house.", exc)
         # A picture of the property from above, and two spots in it that are known on the plan.
         self.yard_file, self.yard_info = folder / "house-yard.jpg", folder / "house-yard.json"
         self.yard: dict | None = None
@@ -172,6 +173,16 @@ class House:
         vent.update(new)
         self.save_vents()
         return vent
+
+    def settling(self) -> dict | None:
+        """Where the dampers and shutters were before they were last turned, while the rooms haven't caught up yet."""
+        turned = self.vents.get("turned")
+        return turned["was"] if turned and time.time() - turned["at"] < SETTLES else None
+
+    def turning(self) -> None:
+        """Call before noting a turn. Several in a row count as one."""
+        was = self.settling() or {d["id"]: d["open"] for d in self.vents["dampers"]} | {f"shutter {v['id']}": v["shutter"] for v in self.vents["vents"] if v.get("shutter") is not None}
+        self.vents["turned"] = {"at": int(time.time()), "was": was}
 
     def set_shutters(self, positions: dict[str, int | None]) -> None:
         for vent in self.vents["vents"]:

@@ -1,12 +1,10 @@
-// Heating and cooling: roughly how the system's air is shared between the rooms, how that compares with what each room
-// needs, and which dampers to try. An estimate from what was marked on the plan. Readings taken at the grilles, and
-// temperatures from the rooms, make it better.
+// The house as the estimates see it: what each room is made of, and roughly how the system's air is shared between the
+// vents marked on the plan. Readings taken at the grilles make the shares better. comfort.js turns them into temperatures.
 const FREE = 0.75;        // share of a grille that is open
 const FACE = 400;         // feet a minute: faster than this through a return is noisy and starves the system
 const DAMPER = { 0: 0.05, 25: 0.2, 50: 0.5, 75: 0.85, 100: 1 };  // how much of the air a damper lets by
 const SHUTTER = { 0: 0.1, 25: 0.4, 50: 0.7, 75: 0.92, 100: 1 };  // the same for the shutter in a grille, which leaks more
 const both = (a, b) => 1 / Math.sqrt(1 / a ** 2 + 1 / b ** 2 - 1);  // one after the other
-const SUN = [0.5, 0.9, 1.3, 1.2, 1, 1.4, 1.5, 0.9];  // cooling: sun through windows facing N, NE, E ... NW
 
 const inRing = ([x, y], ring) => {
   let is = false;
@@ -44,6 +42,7 @@ export function windowsIn(windows, floor, name) {
 export function shell(model, front) {
   const out = [];
   model.floors.forEach((floor, level) => {
+    const next = model.floors[level + 1], beneath = (at) => { const i = next ? next.rooms.findIndex((r) => heated(r) && holds(r, at)) : -1; return i < 0 ? null : `${next.id}:${i}`; };
     const below = /basement/i.test(floor.name), crawl = model.floors.flatMap((f) => f === floor ? [] : f.rooms.filter((r) => /crawl/i.test(r.name)));
     floor.rooms.forEach((room, i) => {
       if (!heated(room) && !/garage/i.test(room.name)) return;
@@ -54,10 +53,10 @@ export function shell(model, front) {
         for (let s = 0; s < n; s++) {
           const t = (s + 0.5) / n, x = x1 + t * (x2 - x1), y = y1 + t * (y2 - y1), a = [(y2 - y1) / long, (x1 - x2) / long];
           const side = holds(room, [x + a[0] * 2, y + a[1] * 2]) ? -1 : 1, p = [x + side * a[0] * 12, y + side * a[1] * 12];
-          const next = floor.rooms.findIndex((r) => holds(r, p)), feet = long / n / 12;
-          if (next >= 0) {
-            if (/garage|crawl/i.test(floor.rooms[next].name)) garage += feet;
-            if (next !== i) beside.set(next, (beside.get(next) || 0) + feet);
+          const by = floor.rooms.findIndex((r) => holds(r, p)), feet = long / n / 12;
+          if (by >= 0) {
+            if (/garage|crawl/i.test(floor.rooms[by].name)) garage += feet;
+            if (by !== i) beside.set(by, (beside.get(by) || 0) + feet);
           } else if (!floor.walls.some((w) => inRing(p, w.outer))) wall += feet;
         }
       });
@@ -74,30 +73,17 @@ export function shell(model, front) {
         glass.push({ size, facing, normal: [n[0] * s, n[1] * s] });
       }
       out.push({ key: `${floor.id}:${i}`, floor: floor.id, room: i, name: room.name, heated: heated(room), feet: area(room.outer) / 144, high: floor.height / 12,
-        wall, garage, beside, glass, doors, below, top: level === 0, crawl: crawl.some((r) => holds(r, room.label)) });
+        wall, garage, beside, glass, doors, below, top: level === 0, crawl: crawl.some((r) => holds(r, room.label)), under: beneath(room.label) });
     });
   });
   return out;
-}
-
-// Heat a room loses (or gains) on a design day, in BTU an hour. Only the comparison between rooms matters.
-export function loads(model, front, cooling, windows) {
-  return shell(model, front).filter((r) => r.heated).map((r) => {
-    const kind = windowsIn(windows, r.floor, r.name), glass = r.glass.reduce((s, g) => s + g.size, 0), sun = r.glass.reduce((s, g) => s + g.size * SUN[Math.round(g.facing / 45) % 8], 0) * kind.sun / 0.7;
-    const warm = cooling ? 18 : 60, outside = Math.max(0, r.wall * r.high - glass - r.doors);
-    const load = r.below ? r.wall * r.high * 0.08 * (cooling ? 0 : 25) + r.feet * (cooling ? 1 : 1.5)
-      : (outside * 0.08 + r.garage * r.high * 0.05 + glass * kind.u + r.doors * 0.3 + outside * 0.03) * warm  // the last part is drafts
-        + (r.top ? r.feet * 0.035 * (cooling ? 45 : 60) : 0) + (r.crawl ? r.feet * 0.05 * (cooling ? 5 : 35) : 0)
-        + (cooling ? sun * 30 + r.feet * 1.5 + (/kitchen/i.test(r.name) ? 1200 : 0) : 0);
-    const least = r.below ? 0 : r.feet * (cooling ? 4 : 5);  // an inside room still needs a little
-    return { key: r.key, floor: r.floor, room: r.room, name: r.name, feet: r.feet, load: Math.max(least, load) };
-  });
 }
 
 // Friction in a duct so many inches across: inches of water for each foot, for each CFM squared, near the flow given.
 const drag = (across, near) => 0.109136 / across ** 5.02 / 100 * near ** -0.1;
 const roundAs = (w, h) => 1.3 * (w * h) ** 0.625 / (w + h) ** 0.25;  // the round duct that carries as much as a flat one
 const BENDS = 60;         // feet of straight pipe that an ordinary run's elbows, take-off and boot are worth
+const blows = (c) => Math.sqrt(2.78 * c * c / (1 + 1.78 * c * c));  // a blower moves less as more is shut: 1 with everything open
 const comfortable = (pipe) => 60 * (pipe / 5) ** 2.64;  // CFM a house pipe carries quietly
 
 // Where p meets a line of points: how far away, how far along it, and the spot itself.
@@ -139,10 +125,11 @@ export function ductwork(data) {
   return { lines, links };
 }
 
-// data: { vents, dampers, tons, furnace, ducts }, temps: Map of room key to °F, set: { front, cooling, target (°F), windows }
-export function balance(model, data, set, temps = new Map()) {
-  const rooms = loads(model, set.front, set.cooling, set.windows).map((r) => ({ ...r, supplies: 0, returns: 0, flow: 0, temp: temps.get(`${r.floor}:${r.room}`) ?? null }));
-  const byKey = new Map(rooms.map((r) => [r.key, r])), dampers = data.dampers.map((d) => ({ ...d, vents: 0, rooms: new Set() }));
+// data: { vents, dampers, tons, furnace, ducts }. Returns every vent with its share of the air, everything that can be turned
+// by hand (gates), and share(open), which says what each supply would get with the gates at other positions.
+export function airflow(model, data) {
+  const rooms = model.floors.flatMap((f) => f.rooms.flatMap((r, i) => heated(r) ? [{ key: `${f.id}:${i}`, floor: f.id, room: i, name: r.name, supplies: 0, returns: 0, flow: 0 }] : []));
+  const byKey = new Map(rooms.map((r) => [r.key, r])), dampers = data.dampers.map((d) => ({ ...d, vents: [], rooms: new Set() }));
   const vents = data.vents.map((v) => {
     const floor = model.floors.find((f) => f.id === v.floor), at = floor && roomAt(floor, v.x, v.y), room = at && byKey.get(`${v.floor}:${at.room}`), face = v.width * v.height / 144;
     return { ...v, face, room, spot: at?.at, gate: dampers.find((d) => d.id === v.damper), cfm: 0 };
@@ -154,16 +141,16 @@ export function balance(model, data, set, temps = new Map()) {
     const rise = { floor: 2, low: 4, high: 9, ceiling: /basement/i.test(v.floor) ? 2 : 11 }[v.place] ?? 3;
     // What it takes to push one CFM through the grille, the pipe and its bends. It grows with the square of the flow.
     v.r = (1 / grille ** 2 + 1 / pipe ** 2) / 4005 ** 2 + drag(v.pipe, 80) * (BENDS + rise + (v.link ? v.link.branch : 12));
-    if (v.gate) { v.gate.vents++; v.gate.rooms.add(v.room); }
+    if (v.gate) { v.gate.vents.push(v); v.gate.rooms.add(v.room); }
     v.reading = v.fpm ? v.fpm * v.face * FREE : null;
   }
   for (const r of rooms) {  // "Living 1", "Living 2" from left to right, so they can be told apart
     const mine = supplies.filter((v) => v.room === r).sort((a, b) => a.x - b.x || a.y - b.y);
     mine.forEach((v, i) => { v.number = mine.length > 1 ? i + 1 : 0; v.title = `${r.name}${v.number ? ` ${v.number}` : ""}`; });
   }
-  // Everything that can be turned by hand. A shutter with its own damper stays open: the damper does the same with less noise.
-  const shutters = supplies.filter((v) => v.shutter != null).map((v) => ({ id: `shutter ${v.id}`, vent: v, open: v.shutter, rooms: new Set([v.room]), wide: v.gate?.vents === 1 }));
-  const gates = [...dampers, ...shutters];
+  // A shutter with its own damper is best left open (wide): the damper does the same with less noise.
+  const shutters = supplies.filter((v) => v.shutter != null).map((v) => ({ id: `shutter ${v.id}`, vent: v, vents: [v], name: v.title, open: v.shutter, rooms: new Set([v.room]), wide: v.gate?.vents.length === 1 }));
+  const gates = [...dampers.filter((d) => d.vents.length), ...shutters];
   const lets = (v, open) => both(v.gate ? DAMPER[open.get(v.gate.id)] : 1, v.shutter == null ? 1 : SHUTTER[open.get(`shutter ${v.id}`)]);
   const now = new Map(gates.map((d) => [d.id, d.open])), read = supplies.filter((v) => v.reading);
   // Flow through every supply with the same push from the blower, less what the main ducts use up on the way.
@@ -192,48 +179,15 @@ export function balance(model, data, set, temps = new Map()) {
     const k = read.reduce((n, v) => n + v.reading, 0) / supplies.reduce((n, v, i) => n + (v.reading ? q[i] : 0), 0);
     supplies.forEach((v, i) => { if (v.reading) v.r *= (q[i] * k / v.reading) ** 2; });
   }
-  const total = read.length && read.length === supplies.length ? read.reduce((s, v) => s + v.reading, 0) : data.tons * 400;
+  const pass = (open) => { const q = flows(supplies.map((v) => lets(v, open))); return { q, all: q.reduce((a, b) => a + b, 0) }; };
+  const widest = pass(new Map(gates.map((d) => [d.id, 100]))).all, every = read.length > 0 && read.length === supplies.length;
+  const total = every ? read.reduce((s, v) => s + v.reading, 0) / blows(pass(now).all / widest) : data.tons * 400;
   const share = (open) => {
-    const pass = flows(supplies.map((v) => lets(v, open))), all = pass.reduce((a, b) => a + b, 0);
-    return { all, cfm: pass.map((p) => all ? total * p / all : 0) };
+    const { q, all } = pass(open), moves = all ? total * blows(all / widest) : 0;
+    return { all, cfm: q.map((p) => all ? moves * p / all : 0) };
   };
-  const served = rooms.filter((r) => r.supplies), wants = (r) => {
-    // A room that runs cold in winter or warm in summer has shown it needs more than the walls and windows suggest.
-    const off = r.temp == null || set.target == null ? 0 : (set.cooling ? r.temp - set.target : set.target - r.temp);
-    return r.load * (1 + Math.max(-0.4, Math.min(0.4, off * 0.07)));
-  };
-  const sum = served.reduce((s, r) => s + wants(r), 0);
-  for (const r of rooms) r.need = r.supplies ? total * wants(r) / sum : 0;
   const current = share(now);
   supplies.forEach((v, i) => { v.cfm = current.cfm[i]; v.room.flow += v.cfm; });
-  const rate = (r) => !r.supplies ? "none" : r.flow < r.need * 0.8 ? "low" : r.flow > r.need * 1.25 ? "high" : "right";
-  for (const r of rooms) r.grade = rate(r);
-
-  // Try every damper and shutter at each quarter turn until no single change helps. Never fully shut, and never choke the system.
-  const widest = share(new Map(gates.map((d) => [d.id, 100]))).all, miss = (open) => {
-    const { all, cfm } = share(open), got = new Map(served.map((r) => [r, 0]));
-    supplies.forEach((v, i) => got.set(v.room, got.get(v.room) + cfm[i]));
-    return served.reduce((s, r) => s + r.need / total * Math.log(Math.max(1, got.get(r)) / r.need) ** 2, 0)
-      + (all < widest * 0.6 ? 10 : 0) + gates.reduce((s, d) => s + (100 - open.get(d.id)) / 100 * (d.vent ? 0.02 : 0.01), 0);
-  };
-  // One that only feeds rooms short of air is never turned down.
-  const least = new Map(gates.map((d) => [d.id, d.wide ? 100 : d.rooms.size && [...d.rooms].every((r) => r.grade === "low") ? Math.max(25, d.open) : 25]));
-  let best = new Map(gates.map((d) => [d.id, Math.max(least.get(d.id), d.open)])), score = miss(best);
-  for (const start of [best, new Map(gates.map((d) => [d.id, 100]))]) {
-    let at = new Map(start), left = miss(at);
-    for (let pass = 0; pass < 12; pass++) {
-      const before = left;
-      for (const d of gates) for (const p of [25, 50, 75, 100]) if (p >= least.get(d.id)) { const next = new Map(at).set(d.id, p), m = miss(next); if (m < left - 1e-9) { at = next; left = m; } }
-      if (before === left) break;
-    }
-    if (left < score) { best = at; score = left; }
-  }
-  const usable = served.length > 1, after = share(best), later = new Map(served.map((r) => [r, 0]));
-  supplies.forEach((v, i) => later.set(v.room, later.get(v.room) + after.cfm[i]));
-  for (const r of served) r.later = later.get(r);
-  const tight = share(now).all < widest * 0.6;
-  for (const d of gates) d.try = usable && (d.vent || d.vents) && (miss(now) - score > 0.003 || tight) ? best.get(d.id) : d.open;
-
   const have = returns.reduce((s, v) => s + v.face * 144, 0);
   // Air can only be drawn back as fast as it is blown out, shared here by the size of each return.
   for (const v of returns) { v.cfm = have ? total * v.face * 144 / have : 0; if (v.room) v.room.returns++; }
@@ -242,6 +196,7 @@ export function balance(model, data, set, temps = new Map()) {
     const cfm = supplies.reduce((n, v) => n + (under(v.link?.duct) ? v.cfm : 0), 0);
     return { id: d.id, cfm, fpm: cfm / (d.width * d.height / 144) };
   });
-  return { rooms, vents, dampers, shutters, total, ducts, mains, carries: supplies.reduce((n, v) => n + comfortable(v.pipe), 0), target: set.target, measured: read.length, supplies: supplies.length, returns: { count: returns.length, have, want: total / FACE / FREE * 144 }, tight,
-    lost: vents.filter((v) => v.type === "supply" && !v.room).length };
+  // openness: how freely the blower can push, from 0 to 1 with everything open. Under about 0.6 it strains.
+  return { rooms, vents, supplies, dampers, shutters, gates, now, share, openness: (open) => supplies.length ? pass(open).all / widest : 1, total, ducts, mains, carries: supplies.reduce((n, v) => n + comfortable(v.pipe), 0),
+    measured: read.length, returns: { count: returns.length, have, want: total / FACE / FREE * 144 }, lost: vents.filter((v) => v.type === "supply" && !v.room).length };
 }

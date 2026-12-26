@@ -529,7 +529,7 @@ def test_house_plan_and_marks(env):
         assert env.put("/api/house", json=bad).status_code == 415
     assert env.put("/api/house", content=b" " * 3_000_001).status_code == 413
     rev = env.put("/api/house", json=PLAN).raise_for_status().json()["rev"]
-    assert env.get("/api/state").json()["house"] == {"rev": rev, "front": None, "vents": {"vents": [], "dampers": [], "tons": 3, "furnace": None, "ducts": []},
+    assert env.get("/api/state").json()["house"] == {"rev": rev, "front": None, "vents": {"vents": [], "dampers": [], "tons": 3, "furnace": None, "ducts": []}, "settling": None,
                                                       "windows": {"glass": None, "seal": None, "rooms": {}}, "yard": None, "lot": None, "marks": []}
     assert env.get(f"/api/house?v={rev}").json()["floors"][0]["rooms"][0]["name"] == "Den"
 
@@ -616,6 +616,22 @@ def test_shutters(env):
     env.delete(f"/api/house/vents/{vent['id']}").raise_for_status()
 
 
+def test_turning_vents_remembers_where_they_were(env):
+    unlock(env)
+    vent = env.post("/api/house/vents", json={**VENT, "new_damper": "Den", "shutter": 100}).raise_for_status().json()
+    damper, shutter = f"/api/house/dampers/{vent['damper']}", f"shutter {vent['id']}"
+    settling = lambda: env.get("/api/state").json()["house"]["settling"]
+    env.put(damper, json={"name": "Den", "open": 25}).raise_for_status()
+    assert settling() is None  # only a note of where it was all along
+    env.put(damper, json={"name": "Den", "open": 25, "turned": True}).raise_for_status()
+    assert settling() is None  # it didn't move
+    env.put(damper, json={"name": "Den", "open": 75, "turned": True}).raise_for_status()
+    env.put("/api/house/shutters", json={"positions": {vent["id"]: 50}, "turned": True}).raise_for_status()
+    assert settling() == {vent["damper"]: 25, shutter: 100}  # both turns count from the same start
+    assert "turned" not in env.get("/api/state").json()["house"]["vents"]
+    env.delete(f"/api/house/vents/{vent['id']}").raise_for_status()
+
+
 def test_yard_picture(env):
     out = io.BytesIO()
     Image.new("RGB", (3000, 1500), "#557755").save(out, "PNG")
@@ -691,7 +707,7 @@ def test_wind_from_another_weather_service(monkeypatch):
     assert main.wind_out("weather.a") == {"mph": 5, "from": 112}
 
 
-@pytest.mark.parametrize("check", ["air_check.mjs", "vents_check.mjs", "warmth_check.mjs"])
+@pytest.mark.parametrize("check", ["air_check.mjs", "vents_check.mjs", "warmth_check.mjs", "comfort_check.mjs"])
 def test_airflow_estimate(check):
     """The estimate runs in the browser, so this needs Node."""
     node = shutil.which("node")

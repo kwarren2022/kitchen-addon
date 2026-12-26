@@ -220,7 +220,7 @@ html:has(#idle:not([hidden])) { overflow: hidden; }  /* no bright scroll bar in 
 .airview { display: grid; gap: 20px; }
 .airview h2.gap:first-of-type { margin-top: 0; }
 .views { display: flex; gap: 4px; margin: 0 0 12px; padding: 4px; border-radius: 14px; background: var(--surface); }
-.views button { flex: 1; min-height: 44px; padding: 0 6px; border-radius: 10px; text-align: center; font-weight: 700; color: var(--muted); }
+.views button { flex: 1 1 auto; min-height: 44px; padding: 0 6px; border-radius: 10px; text-align: center; font-weight: 700; color: var(--muted); }
 .views button[aria-pressed=true] { background: var(--sign); color: var(--sign-ink); }
 .noted { display: flex; align-items: center; gap: 12px; }
 .noted span { flex: 1; min-width: 0; display: grid; }
@@ -242,15 +242,29 @@ html:has(#idle:not([hidden])) { overflow: hidden; }  /* no bright scroll bar in 
 .airbar.poor i { background: #cc5a45; }
 .feel { width: 14px; height: 14px; border-radius: 50%; background: #a8cf9f; flex: none; }
 .feel.cold { background: #6f9fdc; } .feel.cool { background: #a5c9ea; } .feel.warm { background: #ecc27a; } .feel.hot { background: #e08a78; }
+.num { width: 32px; height: 32px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--sticker); color: var(--sticker-ink); font-weight: 700; font-variant-numeric: tabular-nums; }
+.goes { flex: none; font-variant-numeric: tabular-nums; }
+.link { padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+.seg { display: inline-flex; flex: none; padding: 3px; border-radius: 12px; background: var(--surface); }
+.seg button { min-height: 44px; padding: 0 14px; border-radius: 9px; font-weight: 700; color: var(--muted); }
+.seg button[aria-pressed=true] { background: var(--sign); color: var(--sign-ink); }
+.spot.quiet .ball { width: 24px; height: 24px; border-width: 2px; }
+.spot.quiet .ball svg { width: 12px; height: 12px; stroke-width: 3; }
+.spot.quiet::after { content: ""; position: absolute; inset: -9px; }
 .btns.wrap { flex-wrap: wrap; }
 .compass { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .compass .btn { padding: 0; text-align: center; }
-@media (min-width: 1000px) { .airview { grid-template-columns: 1fr 320px; } .airview section { overflow-y: auto; } }
+@media (max-width: 999px) { .airview.listed #stage, .wall .views ~ .listed #stage { height: 50dvh; } }
+@media (min-width: 1000px) { .airview { grid-template-columns: 1fr clamp(340px, 30%, 460px); } .airview section { overflow-y: auto; } }
 @media (min-width: 720px) { .airview #stage { height: calc(100dvh / var(--z) - 240px); } }
 @media (min-width: 1000px) { .airview section { max-height: calc(100dvh / var(--z) - 240px); } }
 .spot.supply .ball { background: #a3471c; }
 .spot.furnace .ball { background: #6b2f8a; }
 .spot.return .ball { background: #14608a; }
+.small .spot.quiet { display: none; }
+.spot.todo { z-index: 1; }
+.spot.todo .ball { width: 38px; height: 38px; background: var(--sticker); color: var(--sticker-ink); border-color: #22362e; font-size: 18px; }
+.roomname.told { opacity: 1; font-size: 15px; font-weight: 800; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .editing .spot { cursor: grab; touch-action: none; }
 .editing .spot .ball { border-style: dashed; }
@@ -263,7 +277,9 @@ html:has(#idle:not([hidden])) { overflow: hidden; }  /* no bright scroll bar in 
   #idle.photos .keys { position: relative; right: auto; bottom: auto; justify-content: flex-start; }
   .slim { gap: 6px; }
   .slim .btn { padding: 0 11px; font-size: 15px; }
+  .airview.listed #stage { height: 40dvh; min-height: 280px; }
   .spot .ball { width: 40px; height: 40px; }
+  .spot.todo .ball { width: 32px; height: 32px; font-size: 16px; }
   .spot .tag { display: none; }
   .vent { width: 26px; height: 26px; }
   .vent.outer { width: 32px; height: 32px; }
@@ -427,6 +443,8 @@ input:not([type=checkbox]), select, textarea {
 .wall #stage { zoom: calc(1 / var(--z)); height: calc(100dvh - 186px * var(--z)); }  /* the 3D view measures in screen pixels */
 .wall .airview #stage { height: calc(100dvh - 256px * var(--z)); }
 .wall .airview section { max-height: calc(100dvh / var(--z) - 256px); }
+.wall .views ~ .listed #stage { height: calc(100dvh - 220px * var(--z)); }
+.wall .views ~ .listed section { max-height: calc(100dvh / var(--z) - 220px); }
 .wall .roomname { font-size: calc(14px * var(--z)); }
 .wall .spot .tag { font-size: calc(13px * var(--z)); }
 

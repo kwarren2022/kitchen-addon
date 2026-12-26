@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const load = (f) => import("data:text/javascript;base64," + readFileSync(new URL("../family_panel/panel/static/" + f, import.meta.url)).toString("base64"));
-const { shell, windowsIn } = await load("vents.js"), { survey, solve, solveLinear } = await load("air.js"), { temperatures, glassLoss } = await load("warmth.js");
+const { shell, windowsIn } = await load("vents.js"), { survey, solve, solveLinear } = await load("air.js"), { house, glassLoss } = await load("warmth.js");
 
 const box = (x1, y1, x2, y2) => ({ outer: [[x1, y1], [x2, y1], [x2, y2], [x1, y2]], holes: [] });
 const floor = {
@@ -13,11 +13,11 @@ const floor = {
 };
 const plan = survey(floor), parts = shell({ floors: [floor] }, 180);
 assert.deepEqual(parts.map((p) => [p.glass.length, p.glass[0].facing, Math.round(p.wall), p.doors]), [[1, 270, 34, 0], [1, 90, 34, 0]]);
-const run = ({ windows = {}, open = [], wind = 15, from = 270, ...more } = {}) => {
+const run = ({ windows = {}, open = [], wind = 15, from = 270, cfm, extra, ...more } = {}) => {
   const glass = (name) => windowsIn(windows, "main", name), leak = (l) => glass(floor.rooms[l.rooms.find((r) => r >= 0)].name).leak;
   const air = solve(plan, { open: new Set(open), fans: new Set(), wind, from, front: 180, warmth: 20, leak });
-  const out = temperatures(air, parts, glass, { out: -5, inside: 20, target: 20, mode: "heat", tons: 2, solveLinear, ...more });
-  return { ...out, west: out.rooms.get(0), east: out.rooms.get(1) };
+  const it = house(parts, "main", air, (p) => glass(p.name), { out: -5, inside: 20, target: 20, mode: "heat", tons: 2, solveLinear, ...more }), out = it.settle(cfm && new Map([["main:0", cfm[0]], ["main:1", cfm[1]]]), extra);
+  return { ...out, it, west: out.t[0], east: out.t[1] };
 };
 const near = (a, b, by = 0.05) => assert.ok(Math.abs(a - b) < by, `${a} and ${b}`);
 
@@ -40,3 +40,14 @@ const wide = run({ open: [0, 1, 2], out: -20, wind: 25 });
 assert.ok(wide.short && wide.mean < 18, "wide open in a gale, the furnace can't keep up");
 const summer = run({ mode: "cool", out: 35 });
 near(summer.mean, 20); assert.ok(summer.west > summer.east && summer.btu > 0, "in summer the wind brings heat in");
+
+// The vents and the wind count together.
+const uneven = run({ wind: 0, cfm: [100, 300] }), windward = run({ cfm: [100, 300] }), helped = run({ cfm: [275, 200] });
+assert.ok(uneven.west < uneven.east - 2 && windward.east - windward.west > uneven.east - uneven.west, "less air and more wind both cool a room");
+assert.ok(Math.abs(helped.east - helped.west) < 1, "more air on the windy side makes up for the wind");
+near(uneven.mean, 20);
+const quick = windward.it.quick(windward.t)(new Map([["main:0", 100], ["main:1", 300]]));
+near(quick[0], windward.west, 0.1);
+const needs = run().it.needs(run().t);
+assert.ok(needs[0] > needs[1] && Math.abs(needs[0] + needs[1] - 1) < 1e-9, "the windy side needs more");
+near(run({ cfm: [200 * needs[0], 200 * needs[1]] }).west, 20, 0.2);

@@ -82,7 +82,7 @@ export function createHouse(on) {
     b.x = across ? x1 + t * (x2 - x1) : way.ends[side][0]; b.y = across ? way.ends[side][1] : y1 + t * (y2 - y1);
   }
   function velocity(b) {  // inches a second on screen: slow air is sped up so it can be seen
-    if (b.outside) { if (air.spouts) return [0, 0]; const s = Math.min(90, air.wind * 30); return [air.toward[0] * s, air.toward[1] * s]; }
+    if (b.outside) { const s = Math.min(90, air.wind * 30); return [air.toward[0] * s, air.toward[1] * s]; }
     const c = air.flow.cell(b.x, b.y);
     if (c < 0 || air.flow.room[c] < 0) return null;
     const u = air.flow.u[c], v = air.flow.v[c], s = Math.hypot(u, v);
@@ -163,18 +163,33 @@ export function createHouse(on) {
       return [v.x * w / 2, v.y * h / 2];
     };
     const taken = [];
-    for (const [id, el] of pins) { const m = drag?.id === id && drag.at ? { x: drag.at[0], y: drag.at[1] } : marks.find((q) => q.id === id); taken.push(put(el, m.x, m.y)); }
+    const small = w < 520;  // a phone shows only the vents to change, so the temperatures can be read
+    layer.classList.toggle("small", small);
+    for (const [id, el] of pins) { if (small && el.classList.contains("quiet")) { taken.push([1e6, 1e6]); continue; } const m = drag?.id === id && drag.at ? { x: drag.at[0], y: drag.at[1] } : marks.find((q) => q.id === id); taken.push(put(el, m.x, m.y)); }
     // A name shows only where it doesn't cover another device or another name. The list beside the picture has them all.
     const ball = wide ? 18 : 23, tags = [];
     [...pins.values()].forEach((el, i) => {
       const [x, y] = [taken[i][0], -taken[i][1]], half = el.lastChild.textContent.length * 3.7 + 8, top = y + ball, under = top + 24;
-      const free = !taken.some(([a, b], k) => k !== i && Math.abs(a - x) < half + ball && -b + ball > top && -b - ball < under) && !tags.some(([a, b, h]) => Math.abs(a - x) < half + h && Math.abs(b - top) < 24);
-      if (el.lastChild.hidden === free) el.lastChild.hidden = !free;
+      const free = el.lastChild.textContent && !taken.some(([a, b], k) => k !== i && Math.abs(a - x) < half + ball && -b + ball > top && -b - ball < under) && !tags.some(([a, b, h]) => Math.abs(a - x) < half + h && Math.abs(b - top) < 24);
+      if (el.lastChild.hidden === Boolean(free)) el.lastChild.hidden = !free;
       if (free) tags.push([x, top, half]);
     });
     if (air && !air.spouts) for (const w of air.ways) if (w.id != null) put(vents.get(w.id), ...w.at);
     const perInch = h / (2 * Math.tan(camera.fov * Math.PI / 360) * camera.position.distanceTo(controls.target)) / 12;
+    // A temperature always shows: with the room's name where there is space, and beside a vent rather than under it.
+    const placed = [];
+    const told = (n, perInch) => {
+      const [x, y] = put(n.el, ...n.at), full = `${n.el.dataset.name} ${n.tag}`, at = n.el.style.transform, ball = wide ? 18 : 16;
+      const clear = (text, dy) => { const half = text.length * 4.3; return (text === n.tag || n.wide * perInch > half * 2) && !taken.some(([a, b]) => Math.abs(a - x) < half + ball && Math.abs(-b + y - dy) < ball + 10) && !placed.some(([a, b, h]) => Math.abs(a - x) < half + h && Math.abs(b + y - dy) < 18); };
+      const [text, dy] = [[full, 0], [full, 28], [full, -28], [n.tag, 0], [n.tag, 28], [n.tag, -28]].find((t) => clear(...t)) || [];
+      n.el.hidden = !text;
+      if (!text) return;
+      placed.push([x, dy - y, text.length * 4.3]);
+      if (n.el.textContent !== text) n.el.textContent = text;
+      n.el.style.transform = `${at} translateY(${dy}px)`;
+    };
     for (const n of names) {
+      if (n.tag) { told(n, perInch); continue; }
       const half = n.el.textContent.length * 3.8, [x, y] = put(n.el, ...n.at);
       n.el.hidden = n.wide * perInch < half * 2 || taken.some(([a, b]) => Math.abs(a - x) < half + 24 && Math.abs(b - 8 - y) < 40);  // a device covers it
     }
@@ -307,7 +322,7 @@ export function createHouse(on) {
     for (const g of glows) { plan.remove(g); g.geometry.dispose(); g.material.dispose(); }
     glows = [];
     if (!floor) return;
-    for (const n of names) { const tag = air?.tags?.get(n.room); n.el.textContent = n.el.dataset.name + (tag ? ` ${tag}` : ""); }
+    for (const n of names) { const tag = air?.tags?.get(n.room); n.tag = tag; n.el.textContent = n.el.dataset.name + (tag ? ` ${tag}` : ""); n.el.classList.toggle("told", Boolean(tag)); }
     if (air) {
       for (const [i, r] of rooms.entries()) {
         const a = air.rooms.find((q) => q.room === i);
@@ -341,10 +356,10 @@ export function createHouse(on) {
         pins.set(m.id, el); layer.append(el);
       }
       if (m.kind === "supply" || m.kind === "return" || m.kind === "furnace") {
-        el.className = `spot ${m.kind}`; el.setAttribute("aria-label", `${m.label}, ${m.name}. Change`);
-        const icon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[m.kind]}"/></svg>`;
+        el.className = `spot ${m.kind}${m.badge ? " todo" : m.quiet ? " quiet" : ""}`; el.setAttribute("aria-label", m.badge ? m.label : `${m.label}, ${m.name}. ${m.quiet ? "See the room" : "Change"}`);
+        const icon = m.badge ? `<b>${m.badge}</b>` : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[m.kind]}"/></svg>`;
         if (el.dataset.ball !== icon) { el.firstChild.innerHTML = icon; el.dataset.ball = icon; }
-        el.lastChild.textContent = m.name;
+        el.lastChild.textContent = m.quiet ? "" : m.name;
         continue;
       }
       const gone = m.state == null, degrees = m.kind === "temperature";
