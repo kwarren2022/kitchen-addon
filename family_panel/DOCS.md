@@ -67,10 +67,18 @@ can't be read, and neither can a scan or a photo of a calendar. The PDF itself i
 On your phone, open **Family → House → Photos** and tap **Add photos**. Pick as many as you like, and keep the page
 open until it finishes. On an iPhone this includes everything in iCloud Photos.
 
-The app keeps smaller copies (up to 2048 pixels) on your Home Assistant box, without the place they were taken. They
+The app keeps smaller copies (up to 2048 pixels) on your Home Assistant box. They
 are included in Home Assistant backups. Photos show on tablets and other large screens after `idle_minutes`
 without a touch. Swipe or use the arrows to move through them; **Exit** brings the panel back. **Photos** on Today
 starts them right away on any screen. Set the tablet itself to stay awake.
+
+The day each photo was taken, and the town, show in small letters in its corner. On an iPhone, tap **Options** in the photo
+picker and turn on **Location** before choosing photos, or the town is left out; Android phones often leave it out too. The app
+looks the town up in a list of its own, so no location is sent to anyone, and keeps only the town's name, not the exact spot.
+Photos added before version 0.16.0 have neither: pick the same ones again and only their dates and towns are filled in.
+
+US town outlines are from the Census Bureau. Towns elsewhere are the nearest of 15,000 people or more, from
+[GeoNames](https://www.geonames.org) (CC BY 4.0).
 
 From 9 PM to 6 AM a dim clock shows instead, with a button for each of the `night_lights`. Touching anywhere else does
 nothing; **Exit** brings the panel back.

@@ -279,13 +279,16 @@ function drawKeys() {
   keys.children[i]?.focus();
 }
 const SLIDE = 30000;
-let album = { rev: 0, ids: [], tall: [] }, queue = [], seen = [], slideAt = -1, slideTurn = 0, slideTimer = 0, asked = false, awake = null;
+let album = { rev: 0, ids: [], tall: [], about: {} }, queue = [], seen = [], slideAt = -1, slideTurn = 0, slideTimer = 0, asked = false, awake = null;
 async function loadAlbum() {
   if (S?.photos && S.photos.rev !== album.rev) {
     album = await api("GET", "api/photos");
     queue = queue.filter((i) => album.ids.includes(i)); seen = []; slideAt = -1;
   }
 }
+// When and where a photo was taken, as far as the photo itself said.
+const takenOn = (id) => album.about[id]?.taken ? fmt(album.about[id].taken, { month: "long", day: "numeric", year: "numeric" }) : "";
+const caption = (id) => [takenOn(id), album.about[id]?.place].filter(Boolean).join(" · ");
 function pickSlide() {  // the next photo, or two tall ones side by side
   if (!queue.length) {  // every photo once, in a new order each time round
     queue = [...album.ids];
@@ -317,12 +320,20 @@ async function nextSlide(step = 0) {
   if (key === idle.dataset.photo) return;
   const loads = await Promise.all(ids.map(async (x) => {
     const img = Object.assign(new Image(), { alt: "", draggable: false, src: `api/photos/${x}` });
-    try { await img.decode(); return img; } catch { return null; }
+    try { await img.decode(); } catch { return null; }
+    const fig = document.createElement("figure"), says = caption(x);
+    fig.append(img);
+    if (says) {
+      const p = Object.assign(document.createElement("figcaption"), { textContent: says });
+      p.style.transform = `translate(${Math.random() * 12}px,${Math.random() * 12}px)`;  // so it doesn't burn in
+      fig.append(p);
+    }
+    return fig;
   }));
   const imgs = loads.filter(Boolean);
   if (!imgs.length || idle.hidden || !slideTimer || turn !== slideTurn) return;
   // Fill the space unless that would cut off much of the photo, as with a lone tall photo on a wide screen.
-  for (const img of imgs) {
+  for (const { firstChild: img } of imgs) {
     const shape = img.naturalWidth / img.naturalHeight / (innerWidth / imgs.length / innerHeight);
     img.style.objectFit = Math.min(shape, 1 / shape) > 0.65 ? "cover" : "contain";
   }
@@ -1333,11 +1344,14 @@ const VIEWS = {
   Photos() {
     const n = album.ids.length, ready = album.rev === S.photos.rev;
     const tools = choosing && n;
+    const lack = (k) => album.ids.filter((i) => !album.about[i]?.[k]).length, dates = lack("taken"), towns = lack("place");
+    const phone = "On an iPhone, tap <b>Options</b> in the photo picker first and turn on <b>Location</b>, or the town is left out.";
     return `<header><h1>Photos</h1><button class="btn" data-do="tab" data-tab="House">‹ House</button></header>
       ${tools ? `<div class="btns tools choosing"><button class="btn" data-do="choose">Cancel</button><button class="btn danger" data-do="askremove"></button></div><p class="muted">Tap every photo you want to delete.</p>` : `<div class="btns tools"><button class="btn go" data-do="addphotos">Add photos</button>
         ${n ? '<button class="btn" data-do="slideshow">Start slideshow</button><button class="btn" data-do="choose">Delete photos</button>' : ""}</div>
       <p class="muted">${n ? `${plural(n, "photo")}. Tap one to see it larger or delete it.` : ready ? "No photos yet. Open this page on your phone, tap Add photos, and pick as many as you like." : "Loading…"}
-        ${S.idle_minutes ? `They show on tablets and other large screens after ${plural(S.idle_minutes, "minute")} without a touch.` : "To have them start by themselves, set the idle minutes on this app's Configuration tab."}</p>`}
+        ${S.idle_minutes ? `They show on tablets and other large screens after ${plural(S.idle_minutes, "minute")} without a touch.` : "To have them start by themselves, set the idle minutes on this app's Configuration tab."}</p>
+      ${!ready ? "" : dates * 2 > n ? `<div class="warn"><b>${dates === n ? "These photos have" : `${plural(dates, "photo has", "photos have")}`} no date or place yet.</b> Tap Add photos and pick the same ones again to fill them in. None are added twice. ${phone}</div>` : !n || towns * 2 > n ? `<p class="muted">The slideshow shows the date and town each photo was taken. ${phone}</p>` : ""}`}
       <div class="tiles">${[...album.ids].reverse().map((id) => `<button data-do="${tools ? "pickphoto" : "seephoto"}" data-id="${id}" aria-label="Photo added ${new Date(+id.slice(0, 13)).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}"><img alt="" loading="lazy" width="240" height="240" src="api/photos/${id}?thumb=1"></button>`).join("")}</div>`;
   },
 };
@@ -1367,6 +1381,19 @@ function showPicked() {
   const b = $("[data-do=askremove]");
   if (b) { b.disabled = !picked.size; b.textContent = picked.size ? `Delete ${plural(picked.size, "photo")}` : "Delete"; }
 }
+// The date and place in a photo are lost when it's made smaller, so they're sent along with it: the part of the file that
+// starts with "Exif", whatever kind of photo it is.
+async function details(file) {
+  try {
+    const b = new Uint8Array(await file.arrayBuffer());
+    for (let i = b.indexOf(69); i >= 0 && i < b.length - 14; i = b.indexOf(69, i + 1)) {
+      if (b[i + 1] !== 120 || b[i + 2] !== 105 || b[i + 3] !== 102 || b[i + 4] || b[i + 5]) continue;
+      const order = String.fromCharCode(...b.subarray(i + 6, i + 10));
+      if (order === "II*\0" || order === "MM\0*") return b.slice(i, i + 65000);
+    }
+  } catch { /* the photo still goes, only without them */ }
+  return new Uint8Array();
+}
 // Phones hold photos far larger than a wall tablet needs, so shrink them before sending. This also turns HEIC into JPEG.
 async function shrink(file) {
   const url = URL.createObjectURL(file), img = new Image();
@@ -1385,21 +1412,22 @@ let sending = false;
 async function addPhotos(files) {
   if (sending || !files.length) return;
   sending = true;
-  let added = 0, had = 0, failed = 0, why = "";
+  let added = 0, had = 0, filled = 0, failed = 0, why = "";
   for (const [i, f] of files.entries()) {
     toast(`Adding ${i + 1} of ${files.length}. Keep this open.`, true);
     try {
-      const r = await fetch("api/photos", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: await shrink(f) });
+      const more = await details(f), body = new Blob([await shrink(f), more]);
+      const r = await fetch("api/photos", { method: "POST", headers: { "Content-Type": "application/octet-stream", "X-Details": String(more.length) }, body });
       const out = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(typeof out.detail === "string" ? out.detail : "Home Assistant didn't accept it.");
-      if (out.added) added++; else had++;
+      if (out.added) added++; else if (out.filled) filled++; else had++;
     } catch (e) {
       failed++;
       why = e instanceof TypeError ? "The connection dropped." : e.message;
     }
   }
   sending = false;
-  toast([added || !had && !failed ? `Added ${plural(added, "photo")}.` : "", had ? `Skipped ${had} already there.` : "", failed ? `${failed} didn't go. ${why}` : ""].filter(Boolean).join(" "));
+  toast([added || !had && !filled && !failed ? `Added ${plural(added, "photo")}.` : "", filled ? `Filled in the date or place for ${filled} already there.` : "", had ? `Skipped ${had} already there.` : "", failed ? `${failed} didn't go. ${why}` : ""].filter(Boolean).join(" "));
   refresh(false);
 }
 $("#pick").addEventListener("change", (e) => { const files = [...e.target.files]; e.target.value = ""; addPhotos(files); });
@@ -1884,7 +1912,7 @@ const ACT = {
   slideshow: () => showIdle(true),
   pickphoto: (d) => { if (!picked.delete(d.id)) picked.add(d.id); showPicked(); },
   choose: () => { choosing = !choosing; picked.clear(); draw(); },
-  seephoto: (d) => open(`<img class="see" alt="" src="api/photos/${d.id}"><p class="muted">Added ${new Date(+d.id.slice(0, 13)).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}</p>
+  seephoto: (d) => open(`<img class="see" alt="" src="api/photos/${d.id}">${caption(d.id) ? `<p><b>${esc(caption(d.id))}</b></p>` : ""}<p class="muted">Added ${new Date(+d.id.slice(0, 13)).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}</p>
     <div class="btns"><button class="btn" data-do="close">Close</button><button class="btn danger" data-do="askremove" data-id="${d.id}">Delete</button></div>`),
   askremove: (d) => {
     doomed = d.id ? [d.id] : [...picked];

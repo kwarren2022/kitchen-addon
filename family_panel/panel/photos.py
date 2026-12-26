@@ -3,13 +3,19 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
+import logging
 import os
 import re
 import time
+from datetime import date, timedelta
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageOps, ImageStat
 
+from . import places
+
+log = logging.getLogger(__name__)
 FOLDER = Path(os.environ.get("DATA_DIR", "/data")) / "slideshow"
 LONG_EDGE, TILE = 2048, 240
 MOST, MAX_BYTES = 1000, 25 * 1024 * 1024
@@ -34,6 +40,28 @@ def smaller(data: bytes) -> tuple[Image.Image, bytes | None]:
     return img, icc
 
 
+def details(exif: Image.Exif) -> dict[str, str]:
+    """The day a photo was taken and the town it was in, as far as it says. The exact spot isn't kept."""
+    out = {}
+    try:
+        when = exif.get_ifd(0x8769)
+        y, m, d = re.match(r"(\d{4})[:-](\d\d)[:-](\d\d)", str(when.get(0x9003) or when.get(0x9004))).groups()
+        day = date(int(y), int(m), int(d))
+        if date(1900, 1, 1) <= day <= date.today() + timedelta(days=1):
+            out["taken"] = day.isoformat()
+    except Exception:  # noqa: BLE001  cameras and apps write all sorts of things here, and a photo is still a photo without them
+        pass
+    try:
+        gps = exif.get_ifd(0x8825)
+        lat, lon = (sum(float(v) / 60 ** i for i, v in enumerate(gps[n])) * (-1 if str(gps[n - 1])[:1] in "SW" else 1) for n in (2, 4))
+        town = places.town(lat, lon)
+        if town:
+            out["place"] = town
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 def look(tile: Path) -> Image.Image | None:
     """A tiny copy, for telling whether two files are the same picture."""
     try:
@@ -55,7 +83,33 @@ class Photos:
         self.looks: dict[str, Image.Image | None] = {}  # filled in when the first photo is added
         self.ids = sorted(p.stem for p in FOLDER.glob("*.jpg") if NAME.fullmatch(p.stem))
         self.tall = {i for i in self.ids if self._is_tall(FOLDER / f"{i}.jpg")}
+        self.about = self._read_about()
         self.rev = int(time.time() * 1000)
+
+    def _read_about(self) -> dict[str, dict[str, str]]:
+        try:
+            saved = json.loads((FOLDER / "about.json").read_text("utf-8"))
+            return {i: {k: str(v) for k, v in saved[i].items() if k in ("taken", "place")} for i in self.ids if i in saved}
+        except (OSError, ValueError, AttributeError, TypeError):
+            return {}
+
+    def _write_about(self) -> None:
+        part = FOLDER / "about.part"
+        try:
+            part.write_text(json.dumps(self.about), "utf-8")
+            part.replace(FOLDER / "about.json")
+        except OSError as exc:  # the photos matter more than their captions
+            log.warning("Couldn't save the photos' dates and places: %s", exc)
+
+    def _fill(self, photo_id: str, facts: dict[str, str]) -> bool:
+        """Adds what wasn't known about a photo. True if that was anything."""
+        had = self.about.get(photo_id, {})
+        if not facts.keys() - had.keys():
+            return False
+        self.about[photo_id] = facts | had
+        self._write_about()
+        self.rev += 1
+        return True
 
     @staticmethod
     def _is_tall(path: Path) -> bool:
@@ -70,11 +124,15 @@ class Photos:
             return None
         return FOLDER / f"{photo_id}.{'webp' if tile else 'jpg'}"
 
-    def add(self, data: bytes) -> bool:
-        """False when the slideshow already has it, even from another phone or in another size. Saving a fresh copy also drops where the photo was taken."""
+    def add(self, data: bytes, exif: bytes = b"") -> str:
+        """"new", or when the slideshow already has it, even from another phone or in another size: "filled" if this copy
+        says when or where it was taken and that wasn't known yet, otherwise "had". exif is the photo's own details, for a copy
+        that was made smaller without them. The saved copy holds none."""
         digest = hashlib.sha256(data).hexdigest()[:16]
-        if any(i.endswith(digest) for i in self.ids):
-            return False
+        facts = self._facts(data, exif)
+        for i in self.ids:
+            if i.endswith(digest):
+                return "filled" if self._fill(i, facts) else "had"
         img, icc = smaller(data)
         photo_id = f"{int(time.time() * 1000):013d}-{digest}"
         FOLDER.mkdir(parents=True, exist_ok=True)
@@ -84,9 +142,10 @@ class Photos:
             if i not in self.looks:
                 self.looks[i] = look(FOLDER / f"{i}.webp")
         new = look(tile)
-        if new and any(old and same(new, old) for old in self.looks.values()):
+        twin = next((i for i, old in self.looks.items() if new and old and same(new, old)), None)
+        if twin:
             tile.unlink(missing_ok=True)
-            return False
+            return "filled" if self._fill(twin, facts) else "had"
         part = FOLDER / f"{photo_id}.part"
         try:
             img.save(part, "JPEG", quality=85, icc_profile=icc)
@@ -99,16 +158,31 @@ class Photos:
         self.looks[photo_id] = new
         if img.height > img.width * 1.1:
             self.tall.add(photo_id)
-        self.rev += 1
-        return True
+        if not self._fill(photo_id, facts):
+            self.rev += 1
+        return "new"
+
+    @staticmethod
+    def _facts(data: bytes, exif: bytes) -> dict[str, str]:
+        try:
+            if exif:
+                sent = Image.Exif()
+                sent.load(exif)
+                return details(sent)
+            with Image.open(io.BytesIO(data)) as img:
+                return details(img.getexif())
+        except Exception:  # noqa: BLE001  whether it's a photo at all is checked when it's opened for real
+            return {}
 
     def remove(self, ids: set[str]) -> int:
         gone = [i for i in self.ids if i in ids]
         for i in gone:
             self.looks.pop(i, None)
+            self.about.pop(i, None)
             for kind in ("jpg", "webp"):
                 (FOLDER / f"{i}.{kind}").unlink(missing_ok=True)
         self.ids = [i for i in self.ids if i not in ids]
         self.tall -= ids
+        self._write_about()
         self.rev += 1
         return len(gone)

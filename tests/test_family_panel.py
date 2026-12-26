@@ -301,10 +301,10 @@ def test_slideshow_photos(env):
     first = jpeg("red", exif=exif)
     assert b"SecretCam" in first
     assert env.get("/api/photos").json()["ids"] == [] and env.get("/api/state").json()["photos"]["count"] == 0
-    assert env.post("/api/photos", content=first).json() == {"added": True}
-    assert env.post("/api/photos", content=first).json() == {"added": False}  # picked twice
+    assert env.post("/api/photos", content=first).json() == {"added": True, "filled": False}
+    assert env.post("/api/photos", content=first).json() == {"added": False, "filled": False}  # picked twice
     time.sleep(0.01)
-    assert env.post("/api/photos", content=jpeg("blue", (300, 200))).json() == {"added": True}
+    assert env.post("/api/photos", content=jpeg("blue", (300, 200))).json()["added"]
     assert env.post("/api/photos", content=b"not a photo").status_code == 415
     assert env.post("/api/photos", content=b"").status_code == 415
     assert env.post("/api/photos", content=bytes(26 * 1024 * 1024)).status_code == 413
@@ -328,6 +328,58 @@ def test_slideshow_photos(env):
     assert env.get("/api/state").json()["photos"]["count"] == 1
 
 
+def test_photos_show_when_and_where_they_were_taken(env):
+    import io
+
+    from PIL import Image, ImageDraw
+    def shot(x, exif=None):
+        img, out = Image.new("RGB", (800, 600), "#3a7"), io.BytesIO()
+        ImageDraw.Draw(img).rectangle((x, 100, x + 200, 400), fill="#c33")
+        img.save(out, "JPEG", **({"exif": exif} if exif else {}))
+        return out.getvalue()
+    def facts(day=None, spot=None):
+        exif = Image.Exif()
+        if day:
+            exif.get_ifd(0x8769)[0x9003] = day
+        if spot:
+            exif.get_ifd(0x8825).update({1: spot[0], 2: spot[1], 3: spot[2], 4: spot[3]})
+        return exif.tobytes()
+    paris, denver = ("N", (48, 51, 24), "E", (2, 21, 3)), ("N", (39, 44, 21), "W", (104, 59, 5))
+    def send(photo, details=b"", **headers):
+        return env.post("/api/photos", content=photo + details, headers={"X-Details": str(len(details)), **headers}).json()
+    about = lambda: [env.get("/api/photos").json()["about"].get(i, {}) for i in env.get("/api/photos").json()["ids"]]  # noqa: E731
+
+    assert send(shot(0))["added"] and about() == [{}]
+    assert send(shot(0), facts("2024:07:04 18:30:00")) == {"added": False, "filled": True}  # the same photo, picked again
+    assert about() == [{"taken": "2024-07-04"}]
+    assert send(shot(0), facts("2020:01:01 00:00:00", denver)) == {"added": False, "filled": True}  # only what was missing
+    assert about() == [{"taken": "2024-07-04", "place": "Denver, CO"}]
+    assert send(shot(0), facts("2024:07:04 18:30:00", denver)) == {"added": False, "filled": False}
+    time.sleep(0.01)
+    assert send(shot(300, facts("2019:05:06 07:08:09", paris)))["added"]  # sent as it is, details and all
+    assert about()[1] == {"taken": "2019-05-06", "place": "Paris, France"}
+    for i, bad in enumerate([facts("0000:00:00 00:00:00", ("N", (0, 0, 0), "E", (0, 0, 0))), facts("2999:01:01 00:00:00"), b"Exif\0\0MM\0*junk"]):
+        time.sleep(0.01)
+        assert send(shot(500 + 60 * i), bad)["added"] and about()[-1] == {}
+    assert send(shot(80), **{"X-Details": "99999"})["added"] and send(shot(150), **{"X-Details": "nope"})["added"]
+    saved = env.get(f"/api/photos/{env.get('/api/photos').json()['ids'][0]}").content
+    assert not Image.open(io.BytesIO(saved)).getexif()
+    assert not any(k in str(env.get("/api/photos").json()["about"]) for k in ("39.7", "104", "48.8"))  # never the exact spot
+    unlock(env)
+    assert wait(lambda: env.get("/api/state").json()["parent"])
+    first = env.get("/api/photos").json()["ids"][0]
+    env.post("/api/photos/remove", json={"ids": [first]})
+    assert first not in env.get("/api/photos").json()["about"]
+
+
+def test_towns():
+    sys.path.insert(0, str(run_panel.ROOT / "family_panel"))
+    from panel.places import town
+    for lat, lon, name in [(39.7392, -104.9849, "Denver, CO"), (36.16, -86.78, "Nashville, TN"), (36.03, -86.78, "Brentwood, TN"), (44.46, -110.83, "Near West Yellowstone, MT"),
+                           (43.65, -79.38, "Toronto, Canada"), (-33.87, 151.21, "Sydney, Australia"), (30, -45, None), (0, 0, None), (89.9, 10, None), (float("nan"), 1, None), (500, 1, None)]:
+        assert town(lat, lon) == name
+
+
 def test_the_same_photo_saved_another_way(tmp_path):
     code = """import io
 from PIL import Image, ImageDraw
@@ -338,11 +390,12 @@ def scene(x):
     img = Image.effect_mandelbrot((1600, 1200), (-2, -1.2, 1, 1.2), 60).convert("RGB")
     ImageDraw.Draw(img).ellipse((x, 500, x + 260, 760), fill="#c33"); return img
 a = photos.Photos(); shot = scene(600)
-print(a.add(save(shot, quality=95)), a.add(save(shot, quality=60)), a.add(save(shot.resize((1000, 750)), quality=80)))
+add = lambda data: a.add(data) == "new"
+print(add(save(shot, quality=95)), add(save(shot, quality=60)), add(save(shot.resize((1000, 750)), quality=80)))
 a = photos.Photos()  # remembers after a restart
-print(a.add(save(shot, quality=70)), a.add(save(scene(640))), a.add(save(shot.crop((200, 100, 1400, 1000)))))
+print(add(save(shot, quality=70)), add(save(scene(640))), add(save(shot.crop((200, 100, 1400, 1000)))))
 a.remove({a.ids[0]})
-print(a.add(save(shot, quality=70)), len(a.ids), len(list(photos.FOLDER.glob("*.webp"))))"""
+print(add(save(shot, quality=70)), len(a.ids), len(list(photos.FOLDER.glob("*.webp"))))"""
     out = subprocess.run([sys.executable, "-c", code], cwd=run_panel.ROOT / "family_panel", capture_output=True, text=True,
                          env={**__import__("os").environ, "DATA_DIR": str(tmp_path)})
     assert out.stdout.split() == "True False False False True True True 3 3".split(), out.stdout + out.stderr
@@ -353,12 +406,13 @@ def test_slideshow_photos_survive_a_restart(tmp_path):
 from PIL import Image
 from panel import photos
 out = io.BytesIO(); Image.new("RGB", (30, 40)).save(out, "PNG")
-a = photos.Photos(); a.add(out.getvalue())
+a = photos.Photos(); exif = Image.Exif(); exif.get_ifd(0x8769)[0x9003] = "2024:07:04 18:30:00"; a.add(out.getvalue(), exif.tobytes())
 (photos.FOLDER / "1234567890123-0123456789abcdef.part").write_bytes(b"half")
-print(photos.Photos().ids == a.ids, len(a.ids), photos.Photos().tall == set(a.ids))"""
+print(photos.Photos().ids == a.ids, len(a.ids), photos.Photos().tall == set(a.ids), photos.Photos().about[a.ids[0]]["taken"])
+(photos.FOLDER / "about.json").write_text("[broken"); print(photos.Photos().about)"""
     out = subprocess.run([sys.executable, "-c", code], cwd=run_panel.ROOT / "family_panel", capture_output=True, text=True,
                          env={**__import__("os").environ, "DATA_DIR": str(tmp_path)})
-    assert out.stdout.strip() == "True 1 True", out.stderr
+    assert out.stdout.split() == "True 1 True 2024-07-04 {}".split(), out.stderr
 
 
 def test_doorbell_ring(env):

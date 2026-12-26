@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.16.0
+- Slideshow: each photo shows the date it was taken and the town, in small letters in its corner. On an iPhone, turn on Location under Options in the photo picker to include the town.
+- For photos already in the slideshow, pick the same ones again under Add photos. That fills in their dates and towns without adding them twice.
+- Towns are looked up in a list inside the app, so no location goes to any website. Only the town's name is kept.
+
 ## 0.15.0
 - 3D house: mark where the thermostat is, from Temps and vents or Mark devices. The heating or cooling runs until that room reaches the setting, so every other room is now worked out from there instead of from the average of the house.
 - The list says which changes are in the thermostat's room, since those make the other rooms warmer or cooler, and warns when a supply is close enough to blow on it.

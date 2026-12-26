@@ -30,7 +30,7 @@ from .house import SWITCHED, House, Kind, Model, Point, kind_of
 from .photos import MAX_BYTES, MOST, NotAPhoto, Photos
 from .upkeep import MOST as MOST_JOBS, Upkeep, should_tell
 
-VERSION = "0.15.0"
+VERSION = "0.16.0"
 STATIC_DIR = Path(__file__).parent / "static"
 INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
 CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
@@ -1626,7 +1626,7 @@ async def photo(name: str, thumb: bool = False):
 
 @app.get("/api/photos")
 async def photo_list():
-    return {"rev": photos.rev, "ids": photos.ids, "tall": sorted(photos.tall)}
+    return {"rev": photos.rev, "ids": photos.ids, "tall": sorted(photos.tall), "about": photos.about}
 
 
 @app.post("/api/photos", status_code=201)
@@ -1636,19 +1636,23 @@ async def add_photo(request: Request):
         data += chunk
         if len(data) > MAX_BYTES:
             raise fail("That photo is over 25 MB.", 413)
+    # A phone sends a smaller copy, then the original's own date and place details on the end, this many bytes of them.
+    size = request.headers.get("X-Details", "")
+    size = int(size) if re.fullmatch(r"\d{1,5}", size) and int(size) < len(data) else 0
+    data, exif = bytes(data[:len(data) - size]), bytes(data[len(data) - size:])
     async with adding:
         if len(photos.ids) >= MOST:
             raise fail(f"The slideshow is full at {MOST} photos. Remove some first.", 409)
         try:
-            new = await asyncio.to_thread(photos.add, bytes(data))
+            did = await asyncio.to_thread(photos.add, data, exif)
         except NotAPhoto:
             raise fail("That isn't a photo this app can open.", 415) from None
         except OSError as exc:
             log.warning("Couldn't save a photo: %s", exc)
             raise fail("Couldn't save the photo. Home Assistant may be out of space.", 507) from exc
-    if new:
+    if did != "had":
         await hub.changed()
-    return {"added": new}
+    return {"added": did == "new", "filled": did == "filled"}
 
 
 class PhotoIds(BaseModel):
