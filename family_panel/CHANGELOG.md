@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.14.1
+- A temperature sensor that stops reporting no longer counts. Home Assistant can keep showing its last reading for days; after 4 hours of silence the panel shows "No reading since" and the date instead, and Temps and vents leaves it out and says so.
+
 ## 0.14.0
 - 3D house: Temperatures and Vents are one view, Temps and vents. The wind, the windows and the vents now count together, so turning a damper or a windy day changes every room's estimate.
 - It opens with a numbered list of what to turn, most helpful first: each damper or shutter, from where to where, and what that does to its room. The numbers are on the plan too. Tap one when it's done, or note them all at once.

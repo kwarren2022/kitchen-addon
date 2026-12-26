@@ -62,6 +62,51 @@ def unlock(c):
     c.post("/api/parent/unlock", json={"pin": fake_ha.PIN}).raise_for_status()
 
 
+def test_a_sensor_that_stopped_has_no_reading(env):
+    temps = lambda: {t["name"]: t for t in env.get("/api/state").json()["temperatures"]}
+    assert wait(lambda: temps()["Loft"]["stopped"]) or wait(lambda: temps()["Loft"]["stopped"])
+    now = temps()
+    assert now["Loft"]["state"] is None and 3.9 < (time.time() - now["Loft"]["stopped"]) / 86400 < 4.1
+    assert now["Cellar"]["state"] == "61" and now["Playroom"]["state"] == "68.18"  # steady, but still reporting
+    assert now["Attic"]["state"] is None and now["Attic"]["stopped"] is None
+    httpx.post(env.ha + "/_put", json={"id": "sensor.loft", "state": "56.1"})
+    assert wait(lambda: temps()["Loft"]["state"] == "56.1") and temps()["Loft"]["stopped"] is None
+
+
+STUCK = """
+import asyncio, time
+from datetime import datetime, timezone
+import httpx
+from panel.ha import HomeAssistant
+
+async def main():
+    changed = reported = time.time() - 9 * 3600
+    iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()
+    answer = lambda req: httpx.Response(200, json={"last_changed": iso(changed), "last_updated": iso(changed), "last_reported": iso(reported)})
+    ha = HomeAssistant("http://ha", "ws://ha", "t", None)
+    ha.http = httpx.AsyncClient(base_url="http://ha", transport=httpx.MockTransport(answer))
+    ha.states = {"sensor.x": {"s": "63", "a": {}, "at": changed}}
+    assert await ha.find_stuck(["sensor.x", "sensor.gone"]) and ha.stopped("sensor.x") and not await ha.find_stuck(["sensor.x"])
+    # Home Assistant restarts and puts the old reading back: still stopped.
+    changed = reported = time.time()
+    ha.states["sensor.x"]["at"] = changed
+    assert not await ha.find_stuck(["sensor.x"]) and ha.stopped("sensor.x")
+    # The sensor itself reports the same reading again: fine.
+    changed -= 60
+    assert await ha.find_stuck(["sensor.x"]) and ha.stopped("sensor.x") is None and not ha.stuck
+    # Home Assistant doesn't answer: nothing is decided.
+    ha.states["sensor.x"]["at"] = 0
+    ha.http = httpx.AsyncClient(base_url="http://ha", transport=httpx.MockTransport(lambda req: httpx.Response(500)))
+    assert not await ha.find_stuck(["sensor.x"]) and ha.stopped("sensor.x") is None
+
+asyncio.run(main())
+"""
+
+
+def test_stopped_sensors_survive_a_restart():
+    subprocess.run([sys.executable, "-c", STUCK], cwd=run_panel.ROOT / "family_panel", check=True, timeout=60)
+
+
 def test_state_events_forecast_and_meals(env):
     assert wait(lambda: env.get("/api/state").json()["kids"][0]["chores"][0]["points"])
     s = env.get("/api/state").json()
@@ -196,6 +241,8 @@ def test_screens_hear_only_about_what_they_show(env):
     import json
 
     import websockets
+    stopped = lambda: any(t["stopped"] for t in env.get("/api/state").json()["temperatures"])
+    assert wait(stopped) or wait(stopped)  # that first look at the sensors is news too
 
     async def listen():
         async with websockets.connect(str(env.base_url).replace("http", "ws") + "/ws") as sock:

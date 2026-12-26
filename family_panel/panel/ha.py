@@ -8,12 +8,15 @@ import asyncio
 import itertools
 import json
 import logging
+import time
+from datetime import datetime
 from typing import Awaitable, Callable
 
 import httpx
 import websockets
 
 log = logging.getLogger("family.ha")
+QUIET = 4 * 3600  # seconds without a report before a sensor counts as stopped. Battery sensors report at least hourly
 
 
 class HAError(Exception):
@@ -24,7 +27,8 @@ class HomeAssistant:
     def __init__(self, base_url: str, ws_url: str, token: str,
                  on_change: Callable[[set[str]], Awaitable[None]], timeout: float = 15):
         self.ws_url, self.token, self.on_change, self.timeout = ws_url, token, on_change, timeout
-        self.states: dict[str, dict] = {}   # entity_id -> {"s": state, "a": attributes}
+        self.states: dict[str, dict] = {}   # entity_id -> {"s": state, "a": attributes, "at": when it last changed}
+        self.stuck: dict[str, tuple[str, float]] = {}  # sensors that stopped: the reading left behind, and when it came
         self.config: dict = {}
         self.chore_points: dict[str, int] = {}
         self.connected = False
@@ -113,13 +117,14 @@ class HomeAssistant:
             event = msg["event"]
             changed = set()
             for eid, full in (event.get("a") or {}).items():
-                self.states[eid] = {"s": full.get("s"), "a": full.get("a") or {}}
+                self.states[eid] = {"s": full.get("s"), "a": full.get("a") or {}, "at": full.get("lu") or full.get("lc") or time.time()}
                 changed.add(eid)
             for eid, diff in (event.get("c") or {}).items():
                 entry = self.states.setdefault(eid, {"s": None, "a": {}})
                 plus, minus = diff.get("+") or {}, diff.get("-") or {}
                 if "s" in plus:
                     entry["s"] = plus["s"]
+                entry["at"] = plus.get("lu") or plus.get("lc") or time.time()
                 entry["a"] = {k: v for k, v in entry["a"].items() if k not in (minus.get("a") or [])}
                 entry["a"].update(plus.get("a") or {})
                 changed.add(eid)
@@ -185,6 +190,37 @@ class HomeAssistant:
         if resp.status_code >= 400:
             raise HAError(f"answered {resp.status_code}")
         return resp.json()
+
+    async def find_stuck(self, sensors: list[str]) -> bool:
+        """Home Assistant keeps showing the last reading of some sensors after they stop. Finds those; True if any changed."""
+        before = dict(self.stuck)
+        for eid in sensors:
+            value = self.state(eid)
+            if value is None or eid not in self.stuck and time.time() - self.states[eid].get("at", 0) < QUIET:
+                continue
+            try:  # a steady reading isn't sent again, but Home Assistant notes when it was last reported
+                resp = await self.http.get(f"/states/{eid}")
+                resp.raise_for_status()
+                now = resp.json()
+                changed = datetime.fromisoformat(now["last_changed"]).timestamp()
+                reported = datetime.fromisoformat(now.get("last_reported") or now["last_updated"]).timestamp()
+            except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                log.warning("Couldn't check when %s last reported: %s", eid, exc)
+                continue
+            # A restart puts the old reading back as if it were new. It counts again once the sensor itself reports.
+            put_back = eid in self.stuck and self.stuck[eid][0] == value and reported - changed < 5
+            if time.time() - reported > QUIET:
+                self.stuck[eid] = (value, reported)
+            elif not put_back:
+                self.stuck.pop(eid, None)
+        for eid in self.stuck.keys() - before.keys():
+            log.warning("%s has sent nothing for over %d hours. Its old reading isn't used.", eid, QUIET // 3600)
+        return self.stuck != before
+
+    def stopped(self, entity_id: str) -> float | None:
+        """When a sensor that stopped sent its last reading, or None while it's fine."""
+        value, when = self.stuck.get(entity_id, (None, None))
+        return when if value is not None and self.state(entity_id) == value else None
 
     # ---- reading states ---------------------------------------------------------
     def state(self, entity_id: str) -> str | None:

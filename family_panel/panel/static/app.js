@@ -191,6 +191,8 @@ const progress = (k) => {
 const kidHead = (k) => { const p = progress(k); return `<span class="kid">${dot(k.name)}<span class="grow">${esc(k.name)}</span><span class="pts">${k.stars} ★</span></span>
   <span class="bar" style="--c:${esc(k.color)};display:block"><i style="width:${p.total ? p.done / p.total * 100 : 0}%"></i></span>`; };
 const time = (r) => { const m = r.total_time || (r.prep_time || 0) + (r.cook_time || 0); return m ? (m >= 60 ? `${Math.floor(m / 60)} hr ${m % 60 ? m % 60 + " min" : ""}` : `${m} min`) : ""; };
+// A sensor that stopped still has an old reading in Home Assistant, which isn't shown.
+const offline = (t) => t.stopped ? `No reading since ${new Date(t.stopped * 1000).toLocaleDateString("en-US", { timeZone: S.time_zone || undefined, month: "short", day: "numeric" })}` : "Offline";
 const degrees = (n) => n == null ? "–" : `${Math.round(n)}°`;
 
 // ---- today's top band --------------------------------------------------------
@@ -543,7 +545,7 @@ function lightsPage() {
   const here = plan.model.floors.find((f) => f.id === plan.floor), marks = S.house.marks.filter((m) => m.floor === plan.floor), spot = new Map(marks.map((m) => [m, plan.tools.placeOf(here, m.x, m.y)]));
   const row = (m) => {
     const turns = ["light", "plug", "fan"].includes(m.kind) && m.state != null, at = spot.get(m), room = at && at.toLowerCase() !== m.name.toLowerCase() ? at : "";
-    const says = m.state == null ? "Offline" : m.kind === "temperature" ? degrees(m.state) : m.kind === "camera" ? "Watch" : turns ? "" : SAYS[m.state] || "Off";
+    const says = m.state == null ? offline(m) : m.kind === "temperature" ? degrees(m.state) : m.kind === "camera" ? "Watch" : turns ? "" : SAYS[m.state] || "Off";
     return `<button class="row ${turns && m.state === "on" ? "on" : ""}" data-do="planmark" data-id="${m.id}" ${turns ? `role="switch" aria-checked="${m.state === "on"}"` : ""}><span class="grow"><b>${esc(m.name)}</b>${room ? `<small>${esc(room)}</small>` : ""}</span>${turns ? '<span class="sw"></span>' : `<b>${says}</b>`}</button>`;
   };
   const group = (title, list) => list.length ? `<h2 class="gap">${title}</h2>${list.sort((a, b) => a.name.localeCompare(b.name)).map(row).join("")}` : "";
@@ -780,6 +782,11 @@ const roomsOf = (out, gate) => [...gate.rooms].map((r) => out.rooms.find((q) => 
 const forBlower = (s, mine, set) => s.to > s.from && mine.every((r) => (set.mode === "cool" ? r.now - r.later : r.later - r.now) < 1);
 const goes = (r) => shown(r.now) === shown(r.later) ? `${deg(r.now)}` : `${deg(r.now)} → ${deg(r.later)}`;
 const sensing = (r) => r.sensor != null;
+function silent() {  // sensors on the plan that stopped, so a room missing its reading is explained
+  const rooms = new Set(plan.model.floors.flatMap((f) => f.rooms.map((r) => r.name.toLowerCase()))), names = new Map();
+  for (const t of [...S.house.marks.filter((m) => m.kind === "temperature"), ...S.temperatures.filter((t) => rooms.has(t.name.toLowerCase()))]) if (t.stopped) names.set(t.entity || t.id, t);
+  return [...names.values()].map((t) => `<p class="warn">The ${esc(t.name)} sensor stopped. ${offline(t)}, so it isn't used here. Check its battery and its signal.</p>`).join("");
+}
 function jobSays(j, out) {
   const r = j.zone == null ? null : out.rooms[j.zone], to = r && deg(j.t[j.zone]), cut = Math.round(j.saves * 100), less = `about ${cut}% less ${out.set.mode === "cool" ? "cooling" : "heating"}`, all = j.gain > 0.05 ? `Rooms ${between(out.range(j.t))}${cut >= 3 ? `, with ${less}` : ""}` : `${upper(less)}. Then look at this list again`;
   return j.kind === "seal" ? ["Seal drafts around windows and doors", all] : j.kind === "glass" ? ["Fit low-E double-pane windows", all]
@@ -800,6 +807,7 @@ function comfortPage() {
   else lead = `<h2>${plural(steps.length, "vent")} to change</h2><p>Rooms run ${between(now)} now. With ${steps.length === 1 ? "this" : "all of these"}, ${between(then)}. ${steps.length > 1 ? "The most helpful is first." : ""}${steps.some((s) => forBlower(s, roomsOf(out, s.gate), set)) ? " Some are to let the blower breathe." : ""}</p>
     ${steps.map((s, i) => { const mine = roomsOf(out, s.gate), helped = out.rooms.find((r) => r.key === s.helps); return `<button class="row step" data-do="step" data-i="${i}"><span class="num">${i + 1}</span><span class="grow"><b>${esc(upper(gateName(s.gate)))}</b><small>${esc(mine.map((r) => `${r.name} ${goes(r)}`).join(", "))}${forBlower(s, mine, set) ? ". Lets the blower breathe" : s.to < s.from && helped && !mine.includes(helped) ? `. Leaves more for ${esc(helped.name)}` : ""}</small></span><b class="goes">${SHORT[s.from]} → ${SHORT[s.to]}</b></button>`; }).join("")}
     <div class="btns"><button class="btn" data-do="stepsdone">I've set ${steps.length === 1 ? "it" : "them all"}</button></div><p class="muted">${S.house.settling ? "Vents were turned in the last 12 hours, so the sensors haven't caught up. Wait until tomorrow before turning more." : "Give the rooms a day to settle before turning more."} ${otherWind(out)}</p>`;
+  lead += silent();
   if (!off && out.before.short) lead += `<p class="warn">In this weather the system can't quite keep up, whatever the vents do.</p>`;
 
   // Bigger jobs: one line for each room, since a larger pipe and a second supply are two ways to do the same thing.
@@ -951,7 +959,7 @@ function tapMark(id) {
   const m = findMark(id);
   if (!m) return;
   if (plan.editing) return markSheet(m);
-  if (m.state == null) return toast(`${m.name} is offline`);
+  if (m.state == null) return toast(m.stopped ? `${m.name}: ${offline(m).replace("No", "no")}` : `${m.name} is offline`);
   if (m.kind === "camera") { const c = S.cameras.find((x) => x.id === m.entity); if (c) openDoor(0, c); else if (S.doorbell) openDoor(); return; }
   if (m.kind === "speaker") {
     if (["playing", "paused", "buffering"].includes(m.state)) attempt(() => api("PUT", `api/speakers/${m.entity}`, { action: "play_pause" }));
@@ -1256,7 +1264,7 @@ const VIEWS = {
     const c = S.climate;
     const thermostat = !c ? "" : !c.mode ? '<h2>Thermostat</h2><p class="warn">The thermostat is offline.</p>' : `<h2>Thermostat</h2>${dial()}
         <div class="btns">${c.modes.filter((m) => m !== "fan_only" && m !== "dry").map((m) => `<button class="btn" data-do="mode" data-mode="${esc(m)}" aria-pressed="${m === c.mode}">${MODE[m] || esc(m)}</button>`).join("")}</div>`;
-    const temps = S.temperatures.length ? `<h3>Around the house</h3>${S.temperatures.map((t) => `<div class="row"><span class="grow">${esc(t.name)}</span><b>${t.state == null ? "Offline" : degrees(t.state)}</b></div>`).join("")}` : "";
+    const temps = S.temperatures.length ? `<h3>Around the house</h3>${S.temperatures.map((t) => `<div class="row"><span class="grow">${esc(t.name)}</span><b>${t.state == null ? offline(t) : degrees(t.state)}</b></div>`).join("")}` : "";
     const b = S.doorbell;
     const bell = b ? `<h2>Front door</h2><button class="doorcard" data-do="watch">${b.picture ? `<img alt="Who rang last" width="1280" height="960" src="api/doorbell/ring?v=${b.picture}">` : ""}
       <span class="row"><span class="grow"><b>${b.rang ? `Last ring: ${rangAt(b.rang)}` : "Nobody has rung yet"}</b><small>${b.online ? "Tap to see the camera now" : "The doorbell is offline"}</small></span><span class="btn">Watch live</span></span></button>` : "";

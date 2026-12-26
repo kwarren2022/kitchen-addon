@@ -51,6 +51,7 @@ STATES = {
     "climate.thermostat": ("heat", {"hvac_modes": ["heat", "cool", "heat_cool", "fan_only", "off"], "hvac_action": "heating",
                                     "current_temperature": 67, "temperature": 68, "min_temp": 45, "max_temp": 95}),
     "sensor.playroom": ("68.18", {"unit_of_measurement": "°F"}), "sensor.attic": ("unavailable", {}),
+    "sensor.loft": ("55.5", {"unit_of_measurement": "°F"}), "sensor.cellar": ("61", {"unit_of_measurement": "°F"}),
     "switch.gazebo": ("on", {}), "switch.night": ("off", {}), "switch.secret": ("off", {}), "switch.shed": ("off", {}),
     "media_player.kitchen": ("playing", {"media_title": "Holiday mix", "volume_level": 0.4}), "media_player.yard": ("off", {}),
     "binary_sensor.internet": ("on", {}),
@@ -64,6 +65,11 @@ CLAIMS = [{"uid": "c1", "summary": "Alex — Ice cream run", "status": "needs_ac
 POINTS = {"input_boolean.chore_sam_dishwasher": 5, "input_boolean.chore_sam_bed": 2,
           "input_boolean.chore_alex_recycling": 5, "input_boolean.chore_alex_backpack": 2}
 
+# Neither has changed for days. The loft stopped; the cellar still reports the same reading.
+NOW = datetime.now(TZ)
+CHANGED = {"sensor.loft": NOW - timedelta(days=4), "sensor.cellar": NOW - timedelta(days=4)}
+REPORTED = {"sensor.loft": CHANGED["sensor.loft"], "sensor.cellar": NOW}
+
 OPTIONS = {
     "climate": "climate.thermostat", "internet": "binary_sensor.internet", "idle_minutes": 0,
     "doorbell_camera": "camera.door", "doorbell_ring": "event.door",
@@ -73,7 +79,8 @@ OPTIONS = {
                   {"entity": "calendar.google", "name": "Jo", "person": "person.jo"}, {"entity": "calendar.gone", "name": "Kim"}],
     "kids": [{"id": "sam", "name": "Sam"}, {"id": "alex", "name": "Alex"}],
     "rewards": [{"name": "30 min extra screen time", "stars": 15}, {"name": "Pick tonight's movie", "stars": 20}],
-    "temperatures": [{"entity": "sensor.playroom", "name": "Playroom"}, {"entity": "sensor.attic", "name": "Attic"}],
+    "temperatures": [{"entity": "sensor.playroom", "name": "Playroom"}, {"entity": "sensor.attic", "name": "Attic"},
+                     {"entity": "sensor.loft", "name": "Loft"}, {"entity": "sensor.cellar", "name": "Cellar"}],
     "lights": [{"entity": "switch.gazebo", "name": "Gazebo lights"}, {"entity": "switch.night", "name": "Night light"}],
     "night_lights": [{"entity": "switch.gazebo", "name": "Backyard lights"}, {"entity": "switch.shed", "name": "Shed"}],
     "speakers": [{"entity": "media_player.kitchen", "name": "Kitchen display"}, {"entity": "media_player.yard", "name": "Backyard"}],
@@ -205,12 +212,19 @@ async def ws(sock: WebSocket):
                 error = {"code": "failed", "message": f"{type(exc).__name__}: {exc}"}
             await sock.send_json({"id": m["id"], "type": "result", "success": not error, "result": result, "error": error})
             if m["type"] == "subscribe_entities":
-                await sock.send_json({"id": m["id"], "type": "event", "event": {"a": {k: {"s": s, "a": a} for k, (s, a) in STATES.items()}}})
+                await sock.send_json({"id": m["id"], "type": "event", "event": {"a": {k: {"s": s, "a": a, "lc": CHANGED.get(k, NOW).timestamp()} for k, (s, a) in STATES.items()}}})
     except WebSocketDisconnect:
         pass
     finally:
         if mine in clients:
             clients.remove(mine)
+
+
+@app.get("/api/states/{eid}")
+async def one_state(eid: str):
+    changed, state = CHANGED.get(eid, NOW), STATES[eid]
+    return {"entity_id": eid, "state": state[0], "attributes": state[1], "last_changed": changed.isoformat(), "last_updated": changed.isoformat(),
+            "last_reported": REPORTED.get(eid, changed).isoformat()}
 
 
 @app.get("/api/calendars/{eid}")

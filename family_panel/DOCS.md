@@ -149,6 +149,7 @@ Where a pipe has its own damper, the shutter is best left open, because a half-s
 
 Room sensors make the estimate better: mark one on the plan, or list it in `temperatures` under the same name as a room. The
 estimate is matched to them in the present weather. After turning vents, give the rooms a day before going by the list again.
+A sensor that has sent nothing for 4 hours is left out until it reports again.
 
 **Mark vents → Furnace and ducts** places the furnace and draws the main ducts: tap the start, each corner and the end,
 then **Finish duct** and give its size. The pipe from a duct to each vent is drawn as a straight guess and used for the

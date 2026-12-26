@@ -30,7 +30,7 @@ from .house import SWITCHED, House, Kind, Model, Point, kind_of
 from .photos import MAX_BYTES, MOST, NotAPhoto, Photos
 from .upkeep import MOST as MOST_JOBS, Upkeep, should_tell
 
-VERSION = "0.14.0"
+VERSION = "0.14.1"
 STATIC_DIR = Path(__file__).parent / "static"
 INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
 CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
@@ -146,14 +146,29 @@ adding = asyncio.Lock()  # one at a time: opening a big photo takes a lot of mem
 kitchen = httpx.AsyncClient(base_url=KITCHEN_URL, timeout=8)
 
 
+async def watch_sensors() -> None:
+    """Looks for temperature sensors that stopped reporting: soon after connecting, then every 5 minutes."""
+    global _shown
+    while True:
+        try:
+            if ha.connected and await ha.find_stuck(sorted({t["entity"] for t in opts["temperatures"]} | {m["entity"] for m in house.marks if m["kind"] == "temperature"})):
+                _shown = visible()
+                await hub.changed()
+        except Exception:
+            log.exception("Couldn't check the temperature sensors")
+        await asyncio.sleep(300 if ha.connected else 2)
+
+
 @asynccontextmanager
 async def lifespan(_app):
     task = asyncio.create_task(ha.run())
     reminders = asyncio.create_task(remind_forever())
+    sensors = asyncio.create_task(watch_sensors())
     log.info("Meals come from %s", KITCHEN_URL or "nowhere: Kitchen List wasn't found")
     yield
     task.cancel()
     reminders.cancel()
+    sensors.cancel()
 
 
 app = FastAPI(title="Family Panel", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
@@ -236,6 +251,12 @@ def parent_unlocked() -> bool:
     return ha.state(PARENT_MODE) == "on" and not _undoing
 
 
+def reading(entity: str) -> dict:
+    """A temperature sensor's reading. One that stopped reporting has none, only when it stopped."""
+    stopped = ha.stopped(entity)
+    return {"state": None if stopped else ha.state(entity), "stopped": stopped, "unit": ha.attr(entity, "unit_of_measurement") or ""}
+
+
 def device(item: dict) -> dict:
     eid = item["entity"]
     return {"id": eid, "name": item["name"], "state": ha.state(eid)}
@@ -312,8 +333,7 @@ def snapshot() -> dict:
         "parent": parent_unlocked(), "kids": [kid_out(k) for k in KIDS.values()],
         "rewards": opts["rewards"],
         "climate": climate_out(), "internet": ha.state(opts["internet"]) if opts["internet"] else None,
-        "temperatures": [{**device(t), "unit": ha.attr(t["entity"], "unit_of_measurement") or ""}
-                         for t in opts["temperatures"]],
+        "temperatures": [{**device(t), **reading(t["entity"])} for t in opts["temperatures"]],
         "lights": [device(x) for x in opts["lights"]], "night_lights": [device(x) for x in opts["night_lights"]],
         "speakers": [{**device(s), "title": ha.attr(s["entity"], "media_title"),
                       "volume": ha.attr(s["entity"], "volume_level")} for s in opts["speakers"]],
@@ -321,7 +341,7 @@ def snapshot() -> dict:
                      "online": ha.state(c["entity"]) is not None} for c in opts["cameras"]],
         "doorbell": doorbell.out(ha), "kitchen_panel": KITCHEN_PANEL, "photos": {"count": len(photos.ids), "rev": photos.rev},
         "upkeep": upkeep.out(),
-        "house": {"rev": house.rev, "front": house.front, "vents": {k: v for k, v in house.vents.items() if k != "turned"}, "settling": house.settling(), "windows": house.windows, "yard": house.yard, "lot": house.lot, "marks": [{**m, "state": ha.state(m["entity"]), "unit": ha.attr(m["entity"], "unit_of_measurement") or ""}
+        "house": {"rev": house.rev, "front": house.front, "vents": {k: v for k, v in house.vents.items() if k != "turned"}, "settling": house.settling(), "windows": house.windows, "yard": house.yard, "lot": house.lot, "marks": [{**m, **reading(m["entity"])}
                                               for m in house.marks]},
     }
 
