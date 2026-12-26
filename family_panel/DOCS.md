@@ -109,7 +109,7 @@ picture shows.
 **Mark devices → Replace plan** swaps it for a newer one and keeps your devices where they are.
 
 **Mark devices** (grown-up PIN) puts your devices on it: pick one, then tap where it is. Drag to move one, or tap it to
-rename or remove it. Lights, switches, fans, speakers and temperature sensors in Home Assistant can go on it, and so can
+rename or remove it. Lights, switches, fans, speakers, temperature sensors and the thermostat in Home Assistant can go on it, and so can
 the cameras listed in `cameras` and the doorbell. Everybody who can open Family can use what you mark.
 
 **Whole property** zooms out to the yard, for lights and cameras outside. To see the real driveway, trees and fences there,
@@ -151,12 +151,16 @@ Room sensors make the estimate better: mark one on the plan, or list it in `temp
 estimate is matched to them in the present weather. After turning vents, give the rooms a day before going by the list again.
 A sensor that has sent nothing for 4 hours is left out until it reports again.
 
+**Your setup → Thermostat** marks where the thermostat hangs (grown-up PIN). The heating or cooling runs until that room reaches the
+setting, so the other rooms are worked out from there. In a hall, the nearest room stands in for it. Less air in the
+thermostat's room makes the system run longer, and the other rooms get more; the list says so next to those changes.
+
 **Mark vents → Furnace and ducts** places the furnace and draws the main ducts: tap the start, each corner and the end,
 then **Finish duct** and give its size. The pipe from a duct to each vent is drawn as a straight guess and used for the
 distance. Ducts show on every floor.
 
-It assumes ordinary bends and no leaks, a basement that is below ground, and the thermostat's setting as the average of the
-living floor. It leaves out sunshine, except for an ordinary sunny afternoon when cooling. An air speed reading at every supply
+It assumes ordinary bends and no leaks, a basement that is below ground, and, until the thermostat is marked, its setting as the
+average of the living floor. It leaves out sunshine, except for an ordinary sunny afternoon when cooling. An air speed reading at every supply
 (feet a minute, from an inexpensive airflow meter) replaces most of the guessing.
 
 ## Doorbell

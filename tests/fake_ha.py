@@ -48,6 +48,7 @@ STATES = {
     "input_boolean.chore_alex_recycling": ("off", {"friendly_name": "Alex - Take out recycling"}),
     "input_boolean.chore_alex_backpack": ("off", {"friendly_name": "Alex - Backpack by the door"}),
     "automation.chore_points_ledger": ("on", {}), "todo.reward_claims": ("1", {}),
+    "climate.cabin": ("off", {"hvac_modes": ["heat", "off"], "current_temperature": 50, "temperature": 50}),
     "climate.thermostat": ("heat", {"hvac_modes": ["heat", "cool", "heat_cool", "fan_only", "off"], "hvac_action": "heating",
                                     "current_temperature": 67, "temperature": 68, "min_temp": 45, "max_temp": 95}),
     "sensor.playroom": ("68.18", {"unit_of_measurement": "°F"}), "sensor.attic": ("unavailable", {}),

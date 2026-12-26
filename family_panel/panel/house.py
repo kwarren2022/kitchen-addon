@@ -19,7 +19,7 @@ log = logging.getLogger("family.house")
 Number = Annotated[float, Field(ge=-1e5, le=1e5, allow_inf_nan=False)]
 Point = Annotated[list[Number], Field(min_length=2, max_length=2)]
 Ring = Annotated[list[Point], Field(min_length=3, max_length=2000)]
-Kind = Literal["light", "plug", "fan", "speaker", "temperature", "camera"]
+Kind = Literal["light", "plug", "fan", "speaker", "temperature", "thermostat", "camera"]
 SWITCHED = ("light", "switch", "fan")  # what a tap may turn on and off
 SETTLES = 12 * 3600  # seconds until the rooms show what turning a vent did
 
@@ -68,7 +68,7 @@ def kind_of(entity: str, attrs: dict) -> str | None:
         return "temperature" if attrs.get("device_class") == "temperature" or attrs.get("unit_of_measurement") in ("°F", "°C") else None
     if domain == "switch":
         return "light" if re.search(r"light|lamp|gazebo|lantern", f"{entity} {attrs.get('friendly_name') or ''}", re.I) else "plug"
-    return {"light": "light", "fan": "fan", "media_player": "speaker", "camera": "camera"}.get(domain)
+    return {"light": "light", "fan": "fan", "media_player": "speaker", "climate": "thermostat", "camera": "camera"}.get(domain)
 
 
 class House:

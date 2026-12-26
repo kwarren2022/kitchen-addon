@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.0
+- 3D house: mark where the thermostat is, from Temps and vents or Mark devices. The heating or cooling runs until that room reaches the setting, so every other room is now worked out from there instead of from the average of the house.
+- The list says which changes are in the thermostat's room, since those make the other rooms warmer or cooler, and warns when a supply is close enough to blow on it.
+
 ## 0.14.1
 - A temperature sensor that stops reporting no longer counts. Home Assistant can keep showing its last reading for days; after 4 hours of silence the panel shows "No reading since" and the date instead, and Temps and vents leaves it out and says so.
 

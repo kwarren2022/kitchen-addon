@@ -11,17 +11,17 @@ const OFF = 1.4;          // °C from the thermostat's setting before a room is 
 export const STRAIN = FREE;
 
 // model, data: the plan and the vents marked on it. temps: Map of room key to what its sensor reads, °C.
-// set: { front, windows, open, fans, mode, out, inside, target (°C), wind (mph), from, live: { out, wind, from, mode, vents } or null }. live.vents: where the vents
+// set: { front, windows, open, fans, mode, out, inside, target (°C), wind (mph), from, stat: key of the room the thermostat is in, if known, live: { out, wind, from, mode, vents } or null }. live.vents: where the vents
 // were when the rooms last settled, if some have been turned since
 // advise: false leaves out the changes, when the system is off or windows stand open.
 // tools: the functions of air.js, vents.js and warmth.js, with plan and floor from survey.
 export function comfort(model, data, set, temps, tools) {
   const { solve, shell, windowsIn, airflow, house, solveLinear, plan, floor } = tools;
   const parts = shell(model, set.front), flow = airflow(model, data), piped = flow.supplies.length > 0;
-  const build = (w, windows = set.windows, open = set.open) => {
+  const build = (w, windows = set.windows, open = set.open, target = set.target) => {
     const glass = (p) => windowsIn(windows, p.floor, p.name), leak = (l) => l.kind === "window" || l.kind === "glass" ? glass({ floor: floor.id, name: floor.rooms[l.rooms.find((r) => r >= 0)].name }).leak : undefined;
     const result = solve(plan, { open, fans: set.fans, wind: w.wind, from: w.from, front: set.front, warmth: Math.round(set.inside - w.out), leak });
-    return house(parts, floor.id, result, glass, { out: w.out, inside: set.inside, target: set.target, mode: w.mode ?? set.mode, tons: data.tons, solveLinear });
+    return house(parts, floor.id, result, glass, { out: w.out, inside: set.inside, target, mode: w.mode ?? set.mode, tons: data.tons, stat: set.stat, solveLinear });
   };
   const blown = (open, air = flow) => {
     if (!piped) return null;
@@ -30,18 +30,21 @@ export function comfort(model, data, set, temps, tools) {
     return cfm;
   };
 
-  const here = build(set), { zones } = here, seen = zones.map((z) => z.heated ? temps.get(z.key) ?? null : null);
+  const here = build(set), { zones, stat } = here, seen = zones.map((z) => z.heated ? temps.get(z.key) ?? null : null);
+  const told = seen.map((v, i) => i === stat ? null : v);  // the thermostat holds its own room, so a sensor there has nothing to add
   // Heat a sensor shows that the estimate misses, in watts for each °C between the thermostat's setting and outside. Only the weather it was read in can tell.
   let missed = null, plainly = null;
-  if (set.live && set.mode !== "off" && set.live.mode === set.mode && Math.abs(set.target - set.live.out) > 5 && seen.some((v) => v != null)) {
+  if (set.live && set.mode !== "off" && set.live.mode === set.mode && Math.abs(set.target - set.live.out) > 5 && told.some((v) => v != null)) {
     const felt = new Map(flow.gates.map((d) => [d.id, set.live.vents?.[d.id] ?? d.open]));
-    const then = build(set.live, set.windows, new Set([...set.open].filter((id) => !plan.links.some((l) => l.id === id && l.outside)))), more = zones.map(() => 0);
+    // With the thermostat well off its setting, the sensors show a house on its way there.
+    const held = stat != null && Math.abs(set.inside - set.target) > 0.8 ? set.inside : set.target;
+    const then = build(set.live, set.windows, new Set([...set.open].filter((id) => !plan.links.some((l) => l.id === id && l.outside))), held), more = zones.map(() => 0);
     for (let turn = 0; turn < 12; turn++) {
       const { t } = then.settle(blown(felt), more), stiff = then.stiff(t);
       plainly ||= t;  // before any correction
-      seen.forEach((v, i) => { if (v != null) more[i] += 0.8 * stiff[i] * (v - t[i]); });
+      told.forEach((v, i) => { if (v != null) more[i] += 0.8 * stiff[i] * (v - t[i]); });
     }
-    missed = more.map((w) => w / (set.target - set.live.out));
+    missed = more.map((w) => w / (held - set.live.out));
   }
   const extra = (out) => missed?.map((w) => w * (set.target - out)), more = extra(set.out);
 
@@ -120,7 +123,7 @@ export function comfort(model, data, set, temps, tools) {
   return {
     flow, zones, before, after, best, steps, jobs, range, tuned: missed != null, piped,
     rooms: zones.map((z, i) => ({ key: z.key, floor: z.floor, room: z.room, name: z.name, heated: z.heated, below: z.below, now: before.t[i], later: after.t[i], sensor: seen[i], supplies: flow.rooms.find((r) => r.key === z.key)?.supplies || 0, returns: flow.rooms.find((r) => r.key === z.key)?.returns || 0,
-      cfm: cfm?.get(z.key) || 0, then: later?.get(z.key) || 0, odd: piped && plainly && seen[i] != null ? seen[i] - plainly[i] : 0, need: cfm ? need[i] * total(cfm) : 0 })),
+      cfm: cfm?.get(z.key) || 0, then: later?.get(z.key) || 0, stat: i === stat, odd: piped && plainly && told[i] != null ? told[i] - plainly[i] : 0, need: cfm ? need[i] * total(cfm) : 0 })),
     // The same house in other weather, with the vents as they are or as suggested.
     in: (w, open = flow.now) => { const m = build(w); return m.settle(blown(open), extra(w.out)); },
   };

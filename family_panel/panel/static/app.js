@@ -522,7 +522,7 @@ async function drawPlan() {
   const stage = $("#stage");
   if (!stage) return;
   if (plan.view.host.parentNode !== stage) stage.replaceChildren(plan.view.host);
-  stage.classList.toggle("laying", !!duct.draft || !!plan.lot || plan.placing === "furnace");  // taps go through the vents to the plan
+  stage.classList.toggle("laying", !!duct.draft || !!plan.lot || ["furnace", "thermostat"].includes(plan.placing));  // taps go through the vents to the plan
   plan.view.show({ model: plan.model, floor: plan.floor, air: { air: air.view, comfort: duct.view }[plan.show] || null, ducts: plan.show === "comfort" ? ductLines() : null, marks: plan.show === "comfort" ? duct.marks : S.house.marks, editing: plan.editing, tall: plan.tall && !plan.level, level: plan.level,
     wide: plan.wide, around: S.house.marks.filter((m) => m.floor === plan.floor).map((m) => [m.x, m.y]), yard: S.house.yard, lot: plan.lot ? plan.lot.length ? plan.lot : null : S.house.lot });
 }
@@ -545,7 +545,7 @@ function lightsPage() {
   const here = plan.model.floors.find((f) => f.id === plan.floor), marks = S.house.marks.filter((m) => m.floor === plan.floor), spot = new Map(marks.map((m) => [m, plan.tools.placeOf(here, m.x, m.y)]));
   const row = (m) => {
     const turns = ["light", "plug", "fan"].includes(m.kind) && m.state != null, at = spot.get(m), room = at && at.toLowerCase() !== m.name.toLowerCase() ? at : "";
-    const says = m.state == null ? offline(m) : m.kind === "temperature" ? degrees(m.state) : m.kind === "camera" ? "Watch" : turns ? "" : SAYS[m.state] || "Off";
+    const says = m.state == null ? offline(m) : m.kind === "temperature" || m.kind === "thermostat" ? degrees(m.state) : m.kind === "camera" ? "Watch" : turns ? "" : SAYS[m.state] || "Off";
     return `<button class="row ${turns && m.state === "on" ? "on" : ""}" data-do="planmark" data-id="${m.id}" ${turns ? `role="switch" aria-checked="${m.state === "on"}"` : ""}><span class="grow"><b>${esc(m.name)}</b>${room ? `<small>${esc(room)}</small>` : ""}</span>${turns ? '<span class="sw"></span>' : `<b>${says}</b>`}</button>`;
   };
   const group = (title, list) => list.length ? `<h2 class="gap">${title}</h2>${list.sort((a, b) => a.name.localeCompare(b.name)).map(row).join("")}` : "";
@@ -692,6 +692,13 @@ function roomTemps() {  // what the sensors in each room read, in °F
   }
   return temps;
 }
+// Where the thermostat is: the heating runs until that room is warm enough. In a hall that isn't counted, the room nearest to it stands in.
+const thermo = () => S.house.marks.find((m) => m.kind === "thermostat" && m.entity === S.climate?.id);
+function thermoRoom() {
+  const m = thermo(), floor = m && plan.model.floors.find((f) => f.id === m.floor), at = floor && plan.tools.roomAt(floor, m.x, m.y, 72);
+  if (!at) return null;
+  return { key: `${floor.id}:${at.room}`, name: floor.rooms[at.room].name, inside: Boolean(plan.tools.roomAt(floor, m.x, m.y)) };
+}
 const inC = (f) => (f - 32) / 1.8, shown = (c) => Math.round(S.weather?.celsius ? c : c * 1.8 + 32), deg = (c) => `${shown(c)}°`;
 const between = ([a, b]) => shown(a) === shown(b) ? `about ${deg(a)}` : `${deg(a)} to ${deg(b)}`;
 const calmer = (w) => ({ wind: Math.round(w.mph / 5) * 5, from: heading(w.from) * 45 }), fives = (n, isC) => isC ? Math.round(n / 3) * 3 : Math.round(n / 5) * 5;
@@ -699,7 +706,7 @@ const calmer = (w) => ({ wind: Math.round(w.mph / 5) * 5, from: heading(w.from) 
 function comfortNow() {
   const v = S.house.vents, sky = skies(), { C, isC, mode, running } = sky, temps = new Map([...roomTemps()].map(([k, f]) => [k, inC(Math.round(f))]));
   const live = sky.now && sky.real != null ? { ...calmer(sky.now), out: C(fives(sky.real, isC)), mode: running, vents: S.house.settling } : null;
-  const set = { ...calmer(sky.wind), out: C(fives(sky.outside, isC)), inside: C(sky.inside), target: C(sky.target), mode, front: sky.front, windows: sky.windows, live, advise: mode !== "off" && !windowsOpen() }, key = JSON.stringify([v, set, [...temps], [...air.open], [...air.fans], plan.rev]);
+  const set = { ...calmer(sky.wind), out: C(fives(sky.outside, isC)), inside: C(sky.inside), target: C(sky.target), mode, front: sky.front, windows: sky.windows, stat: thermoRoom()?.key ?? null, live, advise: mode !== "off" && !windowsOpen() }, key = JSON.stringify([v, set, [...temps], [...air.open], [...air.fans], plan.rev, thermo()?.x, thermo()?.y]);
   if (key !== duct.key) {
     duct.key = key;
     duct.out = plan.tools.comfort(plan.model, v, { ...set, open: air.open, fans: air.fans }, temps, { ...plan.tools, plan: air.plan, floor: air.floor });
@@ -728,7 +735,7 @@ function comfortView(out) {
   duct.marks = flow.vents.map((x) => {
     const i = plan.editing ? null : stepOf(out, x), s = i == null ? null : out.steps[i];
     return { id: x.id, kind: x.type, floor: x.floor, x: x.x, y: x.y, badge: s ? i + 1 : null, quiet: !plan.editing && !s, name: s ? "" : x.type === "return" ? "Return" : x.title || "Supply", label: s ? `Change ${i + 1}: ${stepSays(s)}` : x.type === "return" ? "Return" : "Supply" };
-  }).concat(plan.editing && S.house.vents.furnace ? [{ id: "furnace", kind: "furnace", floor: plan.floor, ...S.house.vents.furnace, name: "Furnace", label: "Heating system" }] : []);
+  }).concat(plan.editing && S.house.vents.furnace ? [{ id: "furnace", kind: "furnace", floor: plan.floor, ...S.house.vents.furnace, name: "Furnace", label: "Heating system" }] : [], thermo() ? [{ ...thermo(), id: "thermostat", quiet: !plan.editing, name: "Thermostat", label: `Set to ${deg(set.target)}` }] : []);
 }
 // The main ducts as drawn, and a straight guess at the pipe from the nearest one to each vent.
 function ductLines() {
@@ -779,9 +786,11 @@ const FAR = { 100: "all the way", 75: "to ¾", 50: "to halfway", 25: "to ¼" };
 const stepSays = ({ gate, from, to }) => to > from ? `Open the ${gateName(gate)} ${FAR[to]}` : `Turn the ${gateName(gate)} down ${FAR[to]}`;
 const roomsOf = (out, gate) => [...gate.rooms].map((r) => out.rooms.find((q) => q.key === r.key)).filter(Boolean);
 // Opened though its own room gains little by it.
-const forBlower = (s, mine, set) => s.to > s.from && mine.every((r) => (set.mode === "cool" ? r.now - r.later : r.later - r.now) < 1);
+const forBlower = (s, mine, set) => s.to > s.from && !mine.some((r) => r.stat) && mine.every((r) => (set.mode === "cool" ? r.now - r.later : r.later - r.now) < 1);
 const goes = (r) => shown(r.now) === shown(r.later) ? `${deg(r.now)}` : `${deg(r.now)} → ${deg(r.later)}`;
 const sensing = (r) => r.sensor != null;
+// Less air in the thermostat's own room keeps the system running longer, and the rest of the house gets the more for it.
+const others = (s, set) => `the other rooms get${s.to > s.from ? " a little" : ""} ${s.to < s.from === (set.mode !== "cool") ? "warmer" : "cooler"}`;
 function silent() {  // sensors on the plan that stopped, so a room missing its reading is explained
   const rooms = new Set(plan.model.floors.flatMap((f) => f.rooms.map((r) => r.name.toLowerCase()))), names = new Map();
   for (const t of [...S.house.marks.filter((m) => m.kind === "temperature"), ...S.temperatures.filter((t) => rooms.has(t.name.toLowerCase()))]) if (t.stopped) names.set(t.entity || t.id, t);
@@ -805,18 +814,19 @@ function comfortPage() {
   else if (!out.piped) lead = `<h2>Mark your vents first</h2><p>With the air shared fairly, rooms would run ${between(now)}. Once your supplies, returns and dampers are on the plan, this lists what to turn.</p><div class="btns"><button class="btn go" data-do="planedit">Mark vents</button></div>`;
   else if (!steps.length) lead = `<h2>Nothing to turn</h2><p>Rooms run ${between(now)}. ${flow.gates.length ? "No damper or shutter would even them out much more in this weather." : "Name a damper on a supply, or note the shutters, to get advice here."}</p>`;
   else lead = `<h2>${plural(steps.length, "vent")} to change</h2><p>Rooms run ${between(now)} now. With ${steps.length === 1 ? "this" : "all of these"}, ${between(then)}. ${steps.length > 1 ? "The most helpful is first." : ""}${steps.some((s) => forBlower(s, roomsOf(out, s.gate), set)) ? " Some are to let the blower breathe." : ""}</p>
-    ${steps.map((s, i) => { const mine = roomsOf(out, s.gate), helped = out.rooms.find((r) => r.key === s.helps); return `<button class="row step" data-do="step" data-i="${i}"><span class="num">${i + 1}</span><span class="grow"><b>${esc(upper(gateName(s.gate)))}</b><small>${esc(mine.map((r) => `${r.name} ${goes(r)}`).join(", "))}${forBlower(s, mine, set) ? ". Lets the blower breathe" : s.to < s.from && helped && !mine.includes(helped) ? `. Leaves more for ${esc(helped.name)}` : ""}</small></span><b class="goes">${SHORT[s.from]} → ${SHORT[s.to]}</b></button>`; }).join("")}
+    ${steps.map((s, i) => { const mine = roomsOf(out, s.gate), helped = out.rooms.find((r) => r.key === s.helps); return `<button class="row step" data-do="step" data-i="${i}"><span class="num">${i + 1}</span><span class="grow"><b>${esc(upper(gateName(s.gate)))}</b><small>${esc(mine.map((r) => `${r.name} ${goes(r)}`).join(", "))}${mine.some((r) => r.stat) ? `. ${s.to > s.from ? "Lets the blower breathe. The" : "The"} thermostat is here, so ${others(s, set)}` : forBlower(s, mine, set) ? ". Lets the blower breathe" : s.to < s.from && helped && !mine.includes(helped) ? `. Leaves more for ${esc(helped.name)}` : ""}</small></span><b class="goes">${SHORT[s.from]} → ${SHORT[s.to]}</b></button>`; }).join("")}
     <div class="btns"><button class="btn" data-do="stepsdone">I've set ${steps.length === 1 ? "it" : "them all"}</button></div><p class="muted">${S.house.settling ? "Vents were turned in the last 12 hours, so the sensors haven't caught up. Wait until tomorrow before turning more." : "Give the rooms a day to settle before turning more."} ${otherWind(out)}</p>`;
   lead += silent();
+  if (S.climate && !thermo()) lead += `<button class="row" data-do="thermostat"><span class="grow"><b>Mark your thermostat</b><small>Every room depends on where it is</small></span><b>›</b></button>`;
   if (!off && out.before.short) lead += `<p class="warn">In this weather the system can't quite keep up, whatever the vents do.</p>`;
 
   // Bigger jobs: one line for each room, since a larger pipe and a second supply are two ways to do the same thing.
   const odd = out.rooms.filter((r) => r.supplies && (set.mode === "cool" ? r.odd : -r.odd) > 2.5), seen = new Set(), bigger = jobs.filter((j) => j.zone == null || !seen.has(j.zone) && seen.add(j.zone)).slice(0, 4);
   const fixes = [...odd.map((r) => `<button class="row" data-do="comfortroom" data-key="${esc(r.key)}"><span class="grow"><b>Check the ${esc(r.name)} supply</b><small>The sensor reads ${deg(r.sensor)}, but these settings should give about ${deg(r.sensor - r.odd)}</small></span><b>›</b></button>`),
     ...bigger.map((j) => { const [title, says] = jobSays(j, out); return j.zone == null ? `<button class="row" data-do="airglass"><span class="grow"><b>${title}</b><small>${says}</small></span><b>›</b></button>` : `<button class="row" data-do="comfortroom" data-key="${esc(out.rooms[j.zone].key)}"><span class="grow"><b>${esc(title)}</b><small>${says}</small></span><b>›</b></button>`; })].join("");
-  const rooms = out.rooms.filter((r) => r.heated).sort((a, b) => a.now - b.now).map((r) => `<button class="row" data-do="comfortroom" data-key="${esc(r.key)}"><i class="feel ${feel(r.now - set.target)}"></i><span class="grow"><b>${esc(r.name)}</b><small>${FEELS[feel(r.now - set.target)]}${sensing(r) ? ` · sensor ${deg(r.sensor)}` : ""}${out.piped && !r.supplies ? " · no supply" : ""}</small></span><b class="goes">${goes(r)}</b></button>`).join("");
+  const rooms = out.rooms.filter((r) => r.heated).sort((a, b) => a.now - b.now).map((r) => `<button class="row" data-do="comfortroom" data-key="${esc(r.key)}"><i class="feel ${feel(r.now - set.target)}"></i><span class="grow"><b>${esc(r.name)}</b><small>${FEELS[feel(r.now - set.target)]}${sensing(r) ? ` · sensor ${deg(r.sensor)}` : ""}${r.stat ? " · thermostat" : ""}${out.piped && !r.supplies ? " · no supply" : ""}</small></span><b class="goes">${goes(r)}</b></button>`).join("");
   return planPage(keys, "", "", `${top}${lead}${fixes ? `<h2 class="gap">${steps.length ? "What turning vents can't fix" : "Bigger jobs that would help"}</h2>${fixes}` : ""}<h2 class="gap">Rooms, coldest first</h2>${rooms}<h2 class="gap">Your setup</h2>${setupRows(out)}
-    <p class="muted">An estimate${out.tuned ? `, matched to your ${plural(out.rooms.filter(sensing).length, "room sensor")}` : ""}. ${out.rooms.filter(sensing).length < 3 ? "A temperature sensor in more rooms makes it better." : ""} ${set.mode === "cool" ? "It assumes a sunny afternoon." : "It leaves out sunshine."}</p>`);
+    <p class="muted">An estimate${out.tuned ? `, matched to your ${plural(out.rooms.filter(sensing).length, "room sensor")}` : ""}. ${thermoRoom() ? "" : "It takes the thermostat's setting as the average of the main floor. "}${out.rooms.filter(sensing).length < 3 ? "A temperature sensor in more rooms makes it better." : ""} ${set.mode === "cool" ? "It assumes a sunny afternoon." : "It leaves out sunshine."}</p>`);
 }
 // How the same settings would do on a calm day, or on a windy one when it's calm now.
 function otherWind(out) {
@@ -828,12 +838,31 @@ function setupRows({ flow }) {
   const shut = flow.dampers.filter((d) => d.open <= 25).length, { have, want, count } = flow.returns;
   const small = flow.carries < flow.total * 0.75 && flow.measured < n;
   return `${flow.dampers.length ? row("dampers", "Dampers", `${flow.dampers.length} marked${shut ? `, ${shut} closed or nearly` : ""}`) : ""}${n ? row("shutters", "Shutters", noted ? `${noted} of ${n} noted. The rest count as open` : "Not noted, so they count as open") : ""}
-    ${row("airglass", "Windows", w.glass ? `${PANES[w.glass]}, ${SEALS[w.seal].toLowerCase()}` : "Not set. Counted as double pane, average")}${n ? row("ventair", "Pipes and returns", count && have < want * 0.8 ? "The returns look small" : small ? "The pipes look small" : !count ? "No returns marked" : "Large enough") : ""}${row("ventsystem", "System size", `${v.tons} tons`)}`;
+    ${row("airglass", "Windows", w.glass ? `${PANES[w.glass]}, ${SEALS[w.seal].toLowerCase()}` : "Not set. Counted as double pane, average")}${n ? row("ventair", "Pipes and returns", count && have < want * 0.8 ? "The returns look small" : small ? "The pipes look small" : !count ? "No returns marked" : "Large enough") : ""}${row("ventsystem", "System size", `${v.tons} tons`)}${S.climate ? row("thermostat", "Thermostat", !thermo() ? "Not marked yet" : thermoSays()) : ""}`;
 }
+const thermoSays = () => { const r = thermoRoom(); return !r ? "Not near a heated room" : r.inside ? esc(r.name) : `Next to ${esc(r.name)}`; };
+function thermostatSheet() {
+  const m = thermo(), r = m && thermoRoom(), c = S.climate, { set, flow } = comfortNow(), runs = set.mode === "cool" ? "cooling" : "heating";
+  const by = !r ? [] : flow.supplies.filter((v) => v.room.key === r.key && Math.hypot(v.x - m.x, v.y - m.y) < 48);
+  open(`<h1>Thermostat</h1><p>${!m ? `The ${runs} runs until the spot around the thermostat reaches its setting, so every room depends on where it is. Until it's marked, its setting is taken as the average of the main floor.`
+    : !r ? "It's marked too far from any heated room, so its setting is taken as the average of the main floor. Move it to where it hangs."
+    : `${r.inside ? `It's in <b>${esc(r.name)}</b>` : `The nearest room is <b>${esc(r.name)}</b>, which is counted as the thermostat's room`}. ${c.current == null ? "It has no reading now" : `It reads ${degrees(c.current)}`}${c.target == null ? "" : ` and is set to ${degrees(c.target)}`}.</p><p>The ${runs} runs until this room gets there. Less air here makes it run longer, so the other rooms get ${set.mode === "cool" ? "cooler" : "warmer"}. More air here does the opposite.`}</p>
+    ${by.length ? `<p class="warn">A supply is about ${plural(Math.max(1, Math.round(Math.hypot(by[0].x - m.x, by[0].y - m.y) / 12)), "foot", "feet")} from it. If that air reaches the thermostat, the ${runs} stops too soon. Aim the grille away from it.</p>` : ""}
+    <div class="btns">${m ? `<button class="btn danger" data-do="markremove" data-id="${m.id}">Remove</button>` : '<button class="btn" data-do="close">Cancel</button>'}<button class="btn go" data-do="thermoplace">${m ? "Move it" : "Place it"}</button></div>
+    ${m ? '<div class="btns"><button class="btn" data-do="close">Close</button></div>' : ""}`, true);
+}
+const saveThermostat = (at) => asGrownUp(async () => {
+  const m = thermo(), body = { name: "Thermostat", kind: "thermostat", floor: plan.floor, ...at };
+  if (await attempt(() => m ? api("PUT", `api/house/marks/${m.id}`, { ...body, name: m.name }) : api("POST", "api/house/marks", { ...body, entity: S.climate.id }))) {
+    plan.placing = null; if (sheet.open) sheet.close(); toast("Thermostat saved");
+    if (plan.quick && plan.editing) ACT.planedit();  // back to the list it was marked from
+  }
+  refresh(false);
+});
 function ventEditPage() {
   const bar = duct.draft ? `<button class="btn go" data-do="ductdone" ${duct.draft.points.length > 1 ? "" : "disabled"}>Finish duct</button><button class="btn" data-do="ductundo" ${duct.draft.points.length ? "" : "disabled"}>Undo point</button><button class="btn" data-do="ductcancel">Cancel</button><button class="btn" data-do="planhome">Reset view</button>`
     : `${levelKeys()}<button class="btn go" data-do="ventadd" data-type="supply" aria-pressed="${plan.placing === "supply"}">Add supply</button><button class="btn go" data-do="ventadd" data-type="return" aria-pressed="${plan.placing === "return"}">Add return</button><button class="btn" data-do="ducts">Furnace and ducts</button>${levelKey()}<button class="btn" data-do="planhome">Reset view</button><button class="btn" data-do="planedit">Done</button>`;
-  const hint = duct.draft ? `Tap where the ${duct.draft.type} duct ${duct.draft.points.length ? "turns or ends, then Finish duct" : "starts, by the furnace"}.` : plan.placing ? `Now tap where the ${plan.placing} is.` : "Add a supply (blows air out) or a return (draws it back), then tap where it is. Scroll or pinch to zoom in first. Drag a vent to move it, or tap it to change it.";
+  const hint = duct.draft ? `Tap where the ${duct.draft.type} duct ${duct.draft.points.length ? "turns or ends, then Finish duct" : "starts, by the furnace"}.` : plan.placing === "thermostat" ? "Now tap where the thermostat hangs, just inside its room." : plan.placing ? `Now tap where the ${plan.placing} is.` : "Add a supply (blows air out) or a return (draws it back), then tap where it is. Scroll or pinch to zoom in first. Drag a vent to move it, or tap it to change it.";
   const out = comfortNow(), list = out.flow.vents.filter((v) => v.floor === plan.floor).sort((a, b) => (b.type > a.type ? 1 : b.type < a.type ? -1 : 0) || (a.title || a.room?.name || "").localeCompare(b.title || b.room?.name || "")).map(ventRow).join("");
   return planPage(bar, hint, "", `${list ? `<h2>On this floor</h2>${list}` : ""}<h2 class="gap">Your setup</h2>${setupRows(out)}`);
 }
@@ -846,7 +875,8 @@ function comfortRoomSheet(key) {
   const drafts = !winds.length ? "" : high[0] - low[0] < 0.8 ? `<p>The wind's direction makes little difference here.</p>` : `<p>At ${set.wind} mph it's coolest with wind from the ${LONG[low[1]]} (${deg(low[0])}) and warmest with wind from the ${LONG[high[1]]} (${deg(high[0])}).</p>`;
   const bad = r.supplies && (set.mode === "cool" ? r.odd : -r.odd) > 2.5, jobs = out.jobs.filter((j) => j.zone === i);
   open(`<h1>${esc(r.name)}</h1><p>${set.mode === "off" ? "In about 3 hours with the system off, about" : "About"} <b>${deg(r.now)}</b>${sensing(r) ? `. The sensor reads ${deg(r.sensor)}` : ""}.${shown(r.now) === shown(r.later) ? "" : ` With the changes, <b>${deg(r.later)}</b>.`}</p>
-    ${r.supplies && set.mode !== "off" ? `<p>${r.below ? `Gets about ${cfm(r.cfm)}.` : `Gets about ${cfm(r.cfm)}. Sitting at ${deg(set.target)} would take about ${cfm(r.need)}.`}</p>` : r.supplies ? "" : out.piped ? `<p>No supply is marked here, so its ${set.mode === "cool" ? "cooling" : "heat"} comes from the rooms beside it.</p>` : ""}
+    ${r.supplies && set.mode !== "off" ? `<p>${r.below ? `Gets about ${cfm(r.cfm)}.` : r.stat ? `Gets about ${cfm(r.cfm)}.` : `Gets about ${cfm(r.cfm)}. Sitting at ${deg(set.target)} would take about ${cfm(r.need)}.`}</p>` : r.supplies ? "" : out.piped ? `<p>No supply is marked here, so its ${set.mode === "cool" ? "cooling" : "heat"} comes from the rooms beside it.</p>` : ""}
+    ${r.stat && set.mode !== "off" ? `<p>The thermostat is here, so the ${set.mode === "cool" ? "cooling" : "heating"} runs until this room reaches ${deg(set.target)}. Its vents change every other room.</p>` : ""}
     ${bad ? `<h3>Check the supply first</h3><p>These settings should give about ${deg(r.sensor - r.odd)}. Something the plan doesn't show is making the difference. Feel for air at the grille, check that the damper really turned and the pipe is attached, and look for drafts near the sensor.</p>` : ""}
     ${jobs.length ? `<h3>${jobs.length > 1 ? "Either of these would help" : "This would help"}</h3><ul>${jobs.map((j) => { const [t, s] = jobSays(j, out); return `<li><b>${esc(t)}.</b> ${s}</li>`; }).join("")}</ul>` : ""}${drafts}
     ${todo.length ? `<h3>To change</h3>${todo.map((s) => `<button class="row step" data-do="step" data-i="${out.steps.indexOf(s)}"><span class="num">${out.steps.indexOf(s) + 1}</span><b class="grow">${esc(stepSays(s))}</b><b>›</b></button>`).join("")}` : ""}
@@ -860,7 +890,7 @@ function stepSheet(i) {
   stepping = s;
   const mine = roomsOf(out, s.gate), helped = out.rooms.find((r) => r.key === s.helps), less = s.to < s.from;
   open(`<h1>${esc(stepSays(s))}</h1><p>It's ${TURNS[s.from].toLowerCase()} now. Turn it by hand, then tap Done here.</p>
-    ${mine.map((r) => `<div class="row"><b class="grow">${esc(r.name)}</b><b class="goes">${goes(r)}</b></div>`).join("")}<p class="muted">${out.steps.length > 1 ? "That's with every change on the list made. " : ""}${less && helped && !mine.includes(helped) ? `Turning this down leaves more air for ${esc(helped.name)}.` : s.gate.wide ? "This pipe has its own damper, so leave the shutter open and use the damper: it's quieter." : ""}</p>
+    ${mine.map((r) => `<div class="row"><b class="grow">${esc(r.name)}</b><b class="goes">${goes(r)}</b></div>`).join("")}<p class="muted">${out.steps.length > 1 ? "That's with every change on the list made. " : ""}${mine.some((r) => r.stat) ? `${less ? "The" : "This lets the blower breathe. The"} thermostat is in this room, so ${others(s, out.set)}.` : less && helped && !mine.includes(helped) ? `Turning this down leaves more air for ${esc(helped.name)}.` : s.gate.wide ? "This pipe has its own damper, so leave the shutter open and use the damper: it's quieter." : ""}</p>
     <div class="btns"><button class="btn" data-do="close">Not yet</button><button class="btn go" data-do="stepdone">Done</button></div>
     <div class="btns"><button class="btn" data-do="${s.gate.vent ? "shutter" : "damper"}" data-id="${s.gate.vent ? s.gate.vent.id : s.gate.id}">It's at another position</button></div>`, true);
 }
@@ -951,6 +981,7 @@ function switchMarks(list, on) {
 function tapMark(id) {
   if (duct.draft || plan.lot) return;
   if (plan.show === "comfort" && id === "furnace") return ductsSheet();
+  if (plan.show === "comfort" && id === "thermostat") return thermostatSheet();
   if (plan.show === "comfort") {
     const v = S.house.vents.vents.find((q) => q.id === id), out = comfortNow(), seen = out.flow.vents.find((q) => q.id === id), i = seen && stepOf(out, seen);
     if (v) plan.editing ? ventSheet(v) : i != null ? stepSheet(i) : seen.room ? comfortRoomSheet(seen.room.key) : ventSheet(v);
@@ -966,6 +997,7 @@ function tapMark(id) {
     else toast(`Nothing is playing on ${m.name}`);
     return;
   }
+  if (m.kind === "thermostat") { if (S.climate?.target == null) return toast(`It reads ${degrees(m.state)}`); askedTemp = wantedTemp ?? S.climate.target; return tempSheet(); }
   if (m.kind !== "temperature") switchMarks([m], m.state !== "on");
 }
 function tapRoom(lights, name) {
@@ -977,6 +1009,7 @@ function placeMark(x, y) {
   if (plan.show === "comfort") {
     if (duct.draft) return drawTo(x, y);
     if (plan.placing === "furnace") return saveFurnace({ x, y });
+    if (plan.placing === "thermostat") return saveThermostat({ x, y });
     if (!plan.placing) return toast("Choose Add supply or Add return first");
     const supply = plan.placing === "supply", last = S.house.vents.vents.findLast((v) => v.type === plan.placing) || { place: supply ? "floor" : "low", width: supply ? 10 : 20, height: supply ? 4 : 14, pipe: 6 };
     return ventSheet({ type: plan.placing, place: last.place, width: last.width, height: last.height, pipe: last.pipe, fpm: null, shutter: null, damper: null, floor: plan.floor, x, y });
@@ -993,11 +1026,12 @@ function placeMark(x, y) {
 const saveFurnace = (at) => asGrownUp(async () => { if (await attempt(() => api("PUT", "api/house/furnace", at))) { plan.placing = null; if (sheet.open) sheet.close(); toast("Furnace saved"); } refresh(false); });
 function saveMark(id, change) {
   if (plan.show === "comfort" && id === "furnace") return saveFurnace(change);
+  if (plan.show === "comfort" && id === "thermostat") return saveThermostat(change);
   if (plan.show === "comfort") return sendVent(id, { ...ventBody(S.house.vents.vents.find((v) => v.id === id)), ...change });
   const { name, kind, floor, x, y } = findMark(id);
   asGrownUp(async () => { if (await attempt(() => api("PUT", `api/house/marks/${id}`, { name, kind, floor, x, y, ...change })) && sheet.open) sheet.close(); refresh(false); });
 }
-const KINDS = { light: "Light", plug: "Switch or plug", fan: "Fan", speaker: "Speaker", temperature: "Temperature", camera: "Camera" };
+const KINDS = { light: "Light", plug: "Switch or plug", fan: "Fan", speaker: "Speaker", temperature: "Temperature", thermostat: "Thermostat", camera: "Camera" };
 function pickDevice() {
   asGrownUp(async () => {
     const out = await attempt(() => api("GET", "api/house/devices"));
@@ -1692,6 +1726,8 @@ const ACT = {
   yardremove: () => asGrownUp(async () => { if (await attempt(() => api("DELETE", "api/house/yard"))) { if (sheet.open) sheet.close(); toast("Yard picture removed"); } refresh(false); }),
   ventadd: (d) => { plan.placing = d.type; draw(); },
   ducts: ductsSheet,
+  thermostat: thermostatSheet,
+  thermoplace: () => { sheet.close(); duct.draft = null; plan.placing = "thermostat"; plan.quick = !plan.editing; if (plan.quick) ACT.planedit(); draw(); },
   ductdraw: (d) => { sheet.close(); duct.draft = d.type === "furnace" ? null : { type: d.type, points: [] }; plan.placing = d.type === "furnace" ? "furnace" : null; if (!plan.editing) ACT.planedit(); draw(); },
   ductundo: () => { duct.draft.points.pop(); draw(); },
   ductcancel: () => { duct.draft = null; if (sheet.open) sheet.close(); draw(); },

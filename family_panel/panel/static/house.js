@@ -10,6 +10,7 @@ const ICONS = {
   speaker: "M6 3h12v18H6zM12 7v.01M12 11a3 3 0 100 6 3 3 0 000-6z", temperature: "M10 14V5a2 2 0 014 0v9a4 4 0 11-4 0z",
   supply: "M4 20h16M12 16V4M7 9l5-5 5 5", return: "M4 20h16M12 4v12M7 11l5 5 5-5",
   furnace: "M12 3c1 4 6 6 6 11a6 6 0 01-12 0c0-3 2-4 2-7 2 1 3 2 3 4 1-2 2-4 1-8z",
+  thermostat: "M12 4a8 8 0 100 16 8 8 0 000-16zM12 12l3-4",
   camera: "M3 8h12v9H3zM15 11l6-3v9l-6-3z",
 };
 
@@ -355,14 +356,14 @@ export function createHouse(on) {
         el.innerHTML = '<span class="ball"></span><span class="tag"></span>';
         pins.set(m.id, el); layer.append(el);
       }
-      if (m.kind === "supply" || m.kind === "return" || m.kind === "furnace") {
+      if (m.kind === "supply" || m.kind === "return" || m.kind === "furnace" || m.id === "thermostat") {
         el.className = `spot ${m.kind}${m.badge ? " todo" : m.quiet ? " quiet" : ""}`; el.setAttribute("aria-label", m.badge ? m.label : `${m.label}, ${m.name}. ${m.quiet ? "See the room" : "Change"}`);
         const icon = m.badge ? `<b>${m.badge}</b>` : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[m.kind]}"/></svg>`;
         if (el.dataset.ball !== icon) { el.firstChild.innerHTML = icon; el.dataset.ball = icon; }
         el.lastChild.textContent = m.quiet ? "" : m.name;
         continue;
       }
-      const gone = m.state == null, degrees = m.kind === "temperature";
+      const gone = m.state == null, degrees = m.kind === "temperature" || m.kind === "thermostat";
       const says = gone ? "offline" : degrees ? `${Math.round(m.state)}°` : m.kind === "camera" ? "" : m.kind === "speaker" ? { playing: "playing", paused: "paused" }[m.state] || "off" : m.state === "on" ? "on" : "off";
       el.classList.toggle("on", !gone && !degrees && (m.state === "on" || m.state === "playing"));
       el.classList.toggle("gone", gone);

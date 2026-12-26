@@ -30,7 +30,7 @@ from .house import SWITCHED, House, Kind, Model, Point, kind_of
 from .photos import MAX_BYTES, MOST, NotAPhoto, Photos
 from .upkeep import MOST as MOST_JOBS, Upkeep, should_tell
 
-VERSION = "0.14.1"
+VERSION = "0.15.0"
 STATIC_DIR = Path(__file__).parent / "static"
 INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
 CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
@@ -252,7 +252,9 @@ def parent_unlocked() -> bool:
 
 
 def reading(entity: str) -> dict:
-    """A temperature sensor's reading. One that stopped reporting has none, only when it stopped."""
+    """A temperature sensor's reading. One that stopped reporting has none, only when it stopped. A thermostat reads the room it is in."""
+    if entity.startswith("climate."):
+        return {"state": ha.attr(entity, "current_temperature"), "stopped": None, "unit": ""}
     stopped = ha.stopped(entity)
     return {"state": None if stopped else ha.state(entity), "stopped": stopped, "unit": ha.attr(entity, "unit_of_measurement") or ""}
 
@@ -299,7 +301,7 @@ def climate_out() -> dict | None:
     if not eid:
         return None
     a = lambda n, d=None: ha.attr(eid, n, d)  # noqa: E731
-    return {"mode": ha.state(eid), "modes": a("hvac_modes", []), "action": a("hvac_action"),
+    return {"id": eid, "mode": ha.state(eid), "modes": a("hvac_modes", []), "action": a("hvac_action"),
             "current": a("current_temperature"), "target": a("temperature"),
             "low": a("target_temp_low"), "high": a("target_temp_high"),
             "min": a("min_temp"), "max": a("max_temp"), "step": a("target_temp_step") or 1}
@@ -1091,7 +1093,7 @@ async def house_devices():
     for eid, full in ha.states.items():
         attrs = full["a"]
         kind = kind_of(eid, attrs)
-        if kind and (kind != "camera" or eid in cameras or eid == opts["doorbell_camera"]):
+        if kind and (kind != "camera" or eid in cameras or eid == opts["doorbell_camera"]) and (kind != "thermostat" or eid == opts["climate"]):
             named = next((x["name"] for group in ("lights", "temperatures", "speakers", "cameras") for x in opts[group] if x["entity"] == eid), None)
             out.append({"entity": eid, "kind": kind, "name": named or attrs.get("friendly_name") or eid})
     return {"devices": sorted(out, key=lambda d: d["name"].lower())}
@@ -1452,7 +1454,8 @@ def check_kind(entity: str, kind: str) -> None:
 @app.post("/api/house/marks", status_code=201)
 async def add_mark(body: MarkIn):
     grown_up()
-    if body.entity not in ha.states or body.entity.startswith("camera.") and body.entity not in {*cameras, opts["doorbell_camera"]}:
+    if (body.entity not in ha.states or body.entity.startswith("camera.") and body.entity not in {*cameras, opts["doorbell_camera"]}
+            or body.entity.startswith("climate.") and body.entity != opts["climate"]):
         raise fail("Home Assistant doesn't have that device.", 404)
     check_kind(body.entity, body.kind)
     if len(house.marks) >= 200:

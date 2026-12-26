@@ -588,6 +588,15 @@ def test_house_plan_and_marks(env):
                       ({"entity": "input_boolean.parent_mode"}, 400), ({"kind": "speaker"}, 400), ({"name": ""}, 422)):
         assert env.post("/api/house/marks", json={**SHED, **bad}).status_code == code
 
+    # The thermostat goes on it too, but only the one this panel uses. It shows what it reads.
+    warm = {**SHED, "entity": "climate.thermostat", "name": "Thermostat", "kind": "thermostat"}
+    assert found["climate.thermostat"] == "thermostat" and "climate.cabin" not in found
+    assert env.post("/api/house/marks", json={**warm, "entity": "climate.cabin"}).status_code == 404
+    mark = env.post("/api/house/marks", json=warm).raise_for_status().json()
+    s = env.get("/api/state").json()
+    assert s["house"]["marks"][0]["state"] == s["climate"]["current"] and s["climate"]["id"] == "climate.thermostat"
+    env.delete(f"/api/house/marks/{mark['id']}").raise_for_status()
+
     mark = env.post("/api/house/marks", json=SHED).raise_for_status().json()
     env.put("/api/lights/switch.secret", json={"on": True}).raise_for_status()
     assert wait(lambda: env.get("/api/state").json()["house"]["marks"][0]["state"] == "on")  # kept current like the rest

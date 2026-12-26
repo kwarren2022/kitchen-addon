@@ -22,7 +22,7 @@ export function glassLoss(u, wind) {
 }
 
 // parts: what each room is made of (shell in vents.js). floor: the id of the floor that result (solve in air.js) is for.
-// glass(part): the kind of window in that room. set: { out, inside, target (°C), mode: "heat" | "cool" | "off", tons, solveLinear (in air.js) }
+// glass(part): the kind of window in that room. set: { out, inside, target (°C), mode: "heat" | "cool" | "off", tons, stat: key of the room the thermostat is in, if known, solveLinear (in air.js) }
 export function house(parts, floor, result, glass, set) {
   const { solveLinear } = set, cooling = set.mode === "cool";
   const zones = [...result.rooms.map((r) => parts.find((p) => p.floor === floor && p.room === r.room)), ...parts.filter((p) => p.floor !== floor && p.heated)], n = zones.length;
@@ -40,7 +40,8 @@ export function house(parts, floor, result, glass, set) {
   const gains = zones.map((z) => !cooling || !z.heated ? 0 : ((z.below ? 0 : z.glass.reduce((s, g) => s + g.size * SUN[Math.round(g.facing / 45) % 8], 0) * glass(z).sun / 0.7 * 30 + (z.top ? z.feet * 0.035 * 27 : 0))
     + z.feet * 1.5 + (/kitchen/i.test(z.name) ? 1200 : 0)) * WATTS);
   const area = zones.map((z) => z.heated && !z.below ? z.feet : 0), living = area.reduce((a, b) => a + b, 0) || 1;
-  const mean = (t) => t.reduce((s, v, i) => s + v * area[i], 0) / living;  // what the thermostat goes by
+  const mean = (t) => t.reduce((s, v, i) => s + v * area[i], 0) / living;
+  const spot = zones.findIndex((z) => z.heated && z.key === set.stat), stat = spot < 0 ? null : spot, felt = (t) => stat == null ? mean(t) : t[stat];  // what the thermostat goes by: its own room, or the average until that is known
   const limit = set.mode === "off" ? 0 : set.tons * PER_TON[set.mode] * WATTS;
   const cellar = zones.reduce((s, z) => s + (z.below ? z.feet : 0), 0);
 
@@ -70,7 +71,7 @@ export function house(parts, floor, result, glass, set) {
     return { K, b };
   };
   const run = (base, more) => {  // as much heating or cooling as the thermostat asks for
-    const need = (set.target - mean(base)) / mean(more), watts = !Number.isFinite(need) ? 0 : set.mode === "heat" ? Math.min(limit, Math.max(0, need)) : Math.max(-limit, Math.min(0, need));
+    const need = (set.target - felt(base)) / felt(more), watts = !Number.isFinite(need) ? 0 : set.mode === "heat" ? Math.min(limit, Math.max(0, need)) : Math.max(-limit, Math.min(0, need));
     return { t: base.map((v, i) => v + watts * more[i]), watts, short: Math.abs(need) > limit && need > 0 === (set.mode === "heat") };
   };
 
@@ -101,5 +102,5 @@ export function house(parts, floor, result, glass, set) {
     const all = w.reduce((a, b) => a + b, 0);
     return w.map((v) => all ? v / all : 0);
   };
-  return { zones, at, settle, quick, needs, stiff: (t) => network(t).K.map((r, i) => r[i]) };
+  return { zones, at, stat, settle, quick, needs, stiff: (t) => network(t).K.map((r, i) => r[i]) };
 }

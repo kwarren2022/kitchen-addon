@@ -260,6 +260,7 @@ html:has(#idle:not([hidden])) { overflow: hidden; }  /* no bright scroll bar in 
 @media (min-width: 1000px) { .airview section { max-height: calc(100dvh / var(--z) - 240px); } }
 .spot.supply .ball { background: #a3471c; }
 .spot.furnace .ball { background: #6b2f8a; }
+.spot.thermostat .ball { background: #1f5c46; }
 .spot.return .ball { background: #14608a; }
 .small .spot.quiet { display: none; }
 .spot.todo { z-index: 1; }

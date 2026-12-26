@@ -21,9 +21,9 @@ const heated = (r) => Boolean(r.name) && !/garage|closet|crawl/i.test(r.name) &&
 // The room a spot is in, "" for somewhere else in the house, or null outside.
 export const placeOf = (floor, x, y) => floor.rooms.find((r) => holds(r, [x, y]))?.name ?? (floor.walls.some((w) => inRing([x, y], w.outer)) ? "" : null);
 
-// The room a grille serves: where it was put, or the nearest room when it sits in a wall. Also a point just inside it.
-export function roomAt(floor, x, y) {
-  for (const far of [0, 6, 12, 18]) for (let k = 0; k < (far ? 8 : 1); k++) {
+// The room a grille serves: where it was put, or the nearest room when it sits in a wall. Also a point just inside it. reach: how far to look, in inches.
+export function roomAt(floor, x, y, reach = 18) {
+  for (let far = 0; far <= reach; far += 6) for (let k = 0; k < (far ? 8 : 1); k++) {
     const p = [x + far * Math.cos(k * Math.PI / 4), y + far * Math.sin(k * Math.PI / 4)], i = floor.rooms.findIndex((r) => heated(r) && holds(r, p));
     if (i >= 0) return { room: i, at: far ? [x + (far + 6) * Math.cos(k * Math.PI / 4), y + (far + 6) * Math.sin(k * Math.PI / 4)] : p };
   }

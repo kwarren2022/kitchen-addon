@@ -56,6 +56,21 @@ assert.ok(felt.tuned && Math.abs(room(felt, "West").now - 16) < 0.2 && room(felt
 assert.ok(felt.steps.some((s) => s.gate.id === "b" && s.to < 100), "and the list goes by it");
 assert.ok(!run(two, { a: 100, b: 100 }, { mode: "cool", out: 33 }, [["main:0", 16]]).tuned, "but not in the other season");
 
+// The thermostat's own room sits at the setting, and the rest follow from there.
+const shutWest = room(shut, "West").now, shutEast = room(shut, "East").now;
+const inWest = run(two, { a: 25, b: 100 }, { stat: "main:0" }), inEast = run(two, { a: 25, b: 100 }, { stat: "main:1" });
+assert.ok(Math.abs(room(inWest, "West").now - 20) < 0.05 && room(inWest, "East").now > shutEast + 1, "in the cold room it overheats the other");
+assert.ok(Math.abs(room(inEast, "East").now - 20) < 0.05 && room(inEast, "West").now < shutWest - 1, "in the warm room it leaves the other cold");
+assert.ok(room(inWest, "West").stat && !room(inWest, "East").stat && inWest.steps[0].gate.id === "a");
+assert.ok(Math.abs(room(inWest, "West").later - 20) < 0.05 && spread(inWest.range(inWest.after.t)) < 0.7);
+assert.equal(room(run(two, { a: 25, b: 100 }, { stat: "main:9" }), "West").now, shutWest, "a room that isn't there changes nothing");
+// A sensor elsewhere still corrects its room, one beside the thermostat is left out, and neither runs away.
+const both = run(two, { a: 100, b: 100 }, { stat: "main:0" }, [["main:0", 17], ["main:1", 22]]);
+assert.ok(Math.abs(room(both, "West").now - 20) < 0.05 && Math.abs(room(both, "East").now - 22) < 0.3 && room(both, "West").odd === 0);
+// Still warming up: both rooms 3 short of the setting is no reason to call either cold.
+const early = run(two, { a: 100, b: 100 }, { stat: "main:0", inside: 17 }, [["main:1", 17]]);
+assert.ok(early.steps.length === 0 && Math.abs(room(early, "East").now - 20) < 0.5, `${room(early, "East").now}`);
+
 // Just turned: the sensor still shows the old setting, so the room isn't taken to be colder than it is.
 const turned = run(two, { a: 100, b: 100 }, { live: { ...weather, vents: { a: 25, b: 100 } } }, [["main:0", room(shut, "West").now]]);
 assert.ok(turned.steps.length === 0 && Math.abs(room(turned, "West").now - room(even, "West").now) < 0.3);
