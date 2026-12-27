@@ -30,7 +30,7 @@ from .house import SWITCHED, House, Kind, Model, Point, kind_of
 from .photos import MAX_BYTES, MOST, NotAPhoto, Photos
 from .upkeep import MOST as MOST_JOBS, Upkeep, should_tell
 
-VERSION = "0.16.1"
+VERSION = "0.17.0"
 STATIC_DIR = Path(__file__).parent / "static"
 INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
 CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
@@ -343,7 +343,7 @@ def snapshot() -> dict:
                      "online": ha.state(c["entity"]) is not None} for c in opts["cameras"]],
         "doorbell": doorbell.out(ha), "kitchen_panel": KITCHEN_PANEL, "photos": {"count": len(photos.ids), "rev": photos.rev},
         "upkeep": upkeep.out(),
-        "house": {"rev": house.rev, "front": house.front, "vents": {k: v for k, v in house.vents.items() if k != "turned"}, "settling": house.settling(), "windows": house.windows, "yard": house.yard, "lot": house.lot, "marks": [{**m, **reading(m["entity"])}
+        "house": {"rev": house.rev, "front": house.front, "vents": {k: v for k, v in house.vents.items() if k != "turned"}, "settling": house.settling(), "windows": house.windows, "doors": house.doors, "yard": house.yard, "lot": house.lot, "marks": [{**m, **reading(m["entity"])}
                                               for m in house.marks]},
     }
 
@@ -1128,6 +1128,27 @@ async def set_windows(body: WindowsIn):
     house.set_windows(body.room, kind)
     await hub.changed()
     return house.windows
+
+
+DoorAt = Literal["open", "ajar", "shut"]
+
+
+class DoorIn(BaseModel):
+    day: DoorAt
+    night: DoorAt
+
+
+class DoorsIn(BaseModel):
+    doors: dict[Annotated[str, Field(min_length=3, max_length=60)], DoorIn] = Field(max_length=200)
+
+
+@app.put("/api/house/doors")
+async def set_doors(body: DoorsIn):
+    """How the doors inside are usually left, which only the estimates go by. Replaces the whole list."""
+    grown_up()
+    house.set_doors({k: d.model_dump() for k, d in body.doors.items()})
+    await hub.changed()
+    return house.doors
 
 
 class VentIn(BaseModel):

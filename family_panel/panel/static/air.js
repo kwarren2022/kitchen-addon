@@ -82,13 +82,13 @@ export function solveLinear(A, b) {
 }
 
 // set: { open: Set of opening ids, fans: Set of room numbers, wind: mph, from: compass degrees, front: compass degrees, warmth: °C in minus out,
-//   leak: what gets by an opening when it is shut, in m² }
+//   leak: what gets by an opening when it is shut, in m²; ajar: Map of opening id to m², for a door that is neither open nor shut }
 export function solve(plan, set) {
   const { links, volume, counts, ratio } = plan, zones = counts.flatMap((c, i) => c ? [i] : []), at = new Map(zones.map((z, i) => [z, i])), n = zones.length;
   const U = set.wind * 0.44704 * SHELTER, turn = (set.from - set.front - 180) * Math.PI / 180;
   const toward = [-Math.sin(turn), -Math.cos(turn)];  // where the wind is going, on the plan
   const ways = links.map((l) => {
-    const open = l.kind === "gap" || set.open.has(l.id), area = open ? l.area : l.outside ? set.leak?.(l) ?? 0.005 : 0.012;  // cracks in an ordinary house, and the gap under a door
+    const part = set.ajar?.get(l.id), open = l.kind === "gap" || set.open.has(l.id) || part > 0.1, area = part ?? (open ? l.area : l.outside ? set.leak?.(l) ?? 0.005 : 0.012);  // cracks in an ordinary house, and the gap under a door
     let press = 0;
     if (l.outside) {
       const [x, y] = l.normal, angle = Math.acos(Math.max(-1, Math.min(1, -(x * toward[0] + y * toward[1]))));
@@ -133,7 +133,7 @@ export function solve(plan, set) {
   }
   for (let i = 0; i < n; i++) A[i][i] += 1e-9;
   const age = solveLinear(A, hold);
-  const rooms = zones.map((z, i) => ({ room: z, name: plan.floor.rooms[z].name, minutes: Math.max(0, age[i]) / 60, fresh: fresh[i] * CFM, fan: set.fans.has(z) }));
+  const rooms = zones.map((z, i) => ({ room: z, name: plan.floor.rooms[z].name, minutes: Math.max(0, age[i]) / 60, fresh: fresh[i] * CFM, fan: set.fans.has(z), press: p[i] }));  // press: pascals
   const intake = ways.reduce((sum, w) => sum + (w.outside ? Math.max(0, w.a == null ? w.flow : -w.flow) : 0), 0);
   return { rooms, ways, intake: intake * CFM, toward, wind: U, error: worst(rest) * CFM };
 }

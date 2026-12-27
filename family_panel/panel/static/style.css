@@ -246,6 +246,11 @@ html:has(#idle:not([hidden])) { overflow: hidden; }  /* no bright scroll bar in 
 .feel.cold { background: #6f9fdc; } .feel.cool { background: #a5c9ea; } .feel.warm { background: #ecc27a; } .feel.hot { background: #e08a78; }
 .num { width: 32px; height: 32px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--sticker); color: var(--sticker-ink); font-weight: 700; font-variant-numeric: tabular-nums; }
 .goes { flex: none; font-variant-numeric: tabular-nums; }
+.both { flex: none; display: grid; grid-template-columns: auto auto; gap: 0 8px; align-items: baseline; text-align: right; font-variant-numeric: tabular-nums; }
+.row .both small { margin: 0; }
+.doors { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px 12px; align-items: center; margin: 14px 0; }
+.doors small { display: block; color: var(--muted); }
+.doors select { width: auto; min-width: 92px; margin: 0; }
 .link { padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 .seg { display: inline-flex; flex: none; padding: 3px; border-radius: 12px; background: var(--surface); }
 .seg button { min-height: 44px; padding: 0 14px; border-radius: 9px; font-weight: 700; color: var(--muted); }

@@ -75,6 +75,23 @@ assert.ok(early.steps.length === 0 && Math.abs(room(early, "East").now - 20) < 0
 const turned = run(two, { a: 100, b: 100 }, { live: { ...weather, vents: { a: 25, b: 100 } } }, [["main:0", room(shut, "West").now]]);
 assert.ok(turned.steps.length === 0 && Math.abs(room(turned, "West").now - room(even, "West").now) < 0.3);
 
+// Doors: a room short of air borrows warmth through an open door, and gets much colder once it's shut. One group of settings suits both.
+const ways = [{ open: new Set([1]), ajar: new Map() }, { open: new Set(), ajar: new Map() }], back = { ...vent("r", 200), type: "return", width: 20, height: 10 };
+const doors = run([...two, back], { a: 25, b: 100 }, { cases: ways }), west = room(doors, "West"), swing = (when) => Math.abs(west.at[0][when] - west.at[1][when]);
+assert.ok(doors.cases === 2 && west.at[1].now < west.at[0].now - 1, `shut, it's colder: ${west.at.map((a) => a.now)}`);
+assert.ok(doors.steps.length && swing("later") < swing("now") / 2, `${swing("now")} to ${swing("later")}`);
+for (const k of [0, 1]) { const v = doors.view(k); assert.ok(spread(doors.range(v.after.t)) < Math.max(1.2, spread(doors.range(v.before.t)) / 2)); assert.equal(room(v, "West").now, west.at[k].now); }
+assert.equal(run([...two, back], { a: 25, b: 100 }, { cases: [ways[1]] }).view(0).before.t[0], doors.view(1).before.t[0], "each case stands alone");
+// The air blown into a shut room has only the gap under the door to leave by, so less gets in.
+const [free, held] = [0, 1].map((k) => room(run([...two, back], { a: 100, b: 100 }, { cases: ways }).view(k), "West").cfm);
+assert.ok(held < free * 0.99 && held > free * 0.3, `${free} ${held}`);
+// Nothing to turn, and still far apart with the door shut: leave it ajar.
+const stuck = run([vent("2", 240), back], {}, { cases: ways }), ajar = stuck.jobs.find((j) => j.kind === "ajar");
+assert.ok(ajar && ajar.case === 1 && ajar.door === 1 && stuck.zones[ajar.zone].name === "West" && ajar.t[ajar.zone] > room(stuck, "West").at[1].later + 0.5);
+// A sensor is compared with the doors as they are now.
+const nightly = run([...two, back], { a: 25, b: 100 }, { cases: ways, live: { ...weather, doors: 1 } }, [["main:0", west.at[1].now]]);
+assert.ok(Math.abs(room(nightly, "West").odd) < 0.1 && Math.abs(room(nightly, "West").at[0].now - west.at[0].now) < 0.1);
+
 const off = run(two, { a: 25, b: 100 }, { mode: "off", advise: false });
 assert.ok(off.steps.length === 0 && off.jobs.length === 0 && off.before.btu === 0);
 const unmarked = run([]);

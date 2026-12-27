@@ -154,9 +154,9 @@ export function airflow(model, data) {
   const lets = (v, open) => both(v.gate ? DAMPER[open.get(v.gate.id)] : 1, v.shutter == null ? 1 : SHUTTER[open.get(`shutter ${v.id}`)]);
   const now = new Map(gates.map((d) => [d.id, d.open])), read = supplies.filter((v) => v.reading);
   // Flow through every supply with the same push from the blower, less what the main ducts use up on the way.
-  const flows = (letBy) => {
+  const flows = (letBy, back = supplies.map(() => 0)) => {  // back: how much of that push the air already in the room holds against
     const r = supplies.map((v, i) => v.r / letBy[i] ** 2), used = supplies.map(() => 0);
-    let q = r.map((x) => 1 / Math.sqrt(x));
+    let q = r.map((x, i) => Math.sqrt(Math.max(0.02, 1 - back[i]) / x));
     if (!ducts.lines.supply.length) return q;
     for (let turn = 0; turn < 16; turn++) {
       const order = ducts.lines.supply, all = new Map(order.map((d) => [d, 0])), offs = new Map(order.map((d) => [d, []])), start = new Map();
@@ -170,7 +170,7 @@ export function airflow(model, data) {
           if (o.duct) start.set(o.duct, lost + o.duct.k * o.duct.gap / 12 * o.q ** 2); else used[o.vent] = lost;
         }
       }
-      q = q.map((was, i) => (was + Math.sqrt(Math.max(0.02, 1 - used[i]) / r[i])) / 2);
+      q = q.map((was, i) => (was + Math.sqrt(Math.max(0.02, 1 - used[i] - back[i]) / r[i])) / 2);
     }
     return q;
   };
@@ -179,12 +179,17 @@ export function airflow(model, data) {
     const k = read.reduce((n, v) => n + v.reading, 0) / supplies.reduce((n, v, i) => n + (v.reading ? q[i] : 0), 0);
     supplies.forEach((v, i) => { if (v.reading) v.r *= (q[i] * k / v.reading) ** 2; });
   }
-  const pass = (open) => { const q = flows(supplies.map((v) => lets(v, open))); return { q, all: q.reduce((a, b) => a + b, 0) }; };
+  const pass = (open, back) => { const q = flows(supplies.map((v) => lets(v, open)), back); return { q, all: q.reduce((a, b) => a + b, 0) }; };
   const widest = pass(new Map(gates.map((d) => [d.id, 100]))).all, every = read.length > 0 && read.length === supplies.length;
   const total = every ? read.reduce((s, v) => s + v.reading, 0) / blows(pass(now).all / widest) : data.tons * 400;
-  const share = (open) => {
-    const { q, all } = pass(open), moves = all ? total * blows(all / widest) : 0;
-    return { all, cfm: q.map((p) => all ? moves * p / all : 0) };
+  // stuffy: Map of room key to the pressure in it, in inches of water. A shut door holds the air in, so less is blown into that room and more into the others.
+  const share = (open, stuffy) => {
+    let { q, all } = pass(open), moves = all ? total * blows(all / widest) : 0;
+    if (stuffy?.size && all) {
+      const push = (moves / all) ** 2;
+      ({ q, all } = pass(open, supplies.map((v) => Math.max(-1, (stuffy.get(v.room.key) || 0) / push)))); moves = total * blows(Math.min(1, all / widest));
+    }
+    return { all, moves, cfm: q.map((p) => all ? moves * p / all : 0) };
   };
   const current = share(now);
   supplies.forEach((v, i) => { v.cfm = current.cfm[i]; v.room.flow += v.cfm; });

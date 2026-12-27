@@ -641,7 +641,7 @@ def test_house_plan_and_marks(env):
     assert env.put("/api/house", content=b" " * 3_000_001).status_code == 413
     rev = env.put("/api/house", json=PLAN).raise_for_status().json()["rev"]
     assert env.get("/api/state").json()["house"] == {"rev": rev, "front": None, "vents": {"vents": [], "dampers": [], "tons": 3, "furnace": None, "ducts": []}, "settling": None,
-                                                      "windows": {"glass": None, "seal": None, "rooms": {}}, "yard": None, "lot": None, "marks": []}
+                                                      "windows": {"glass": None, "seal": None, "rooms": {}}, "doors": {}, "yard": None, "lot": None, "marks": []}
     assert env.get(f"/api/house?v={rev}").json()["floors"][0]["rooms"][0]["name"] == "Den"
 
     found = {d["entity"]: d["kind"] for d in env.get("/api/house/devices").json()["devices"]}
@@ -818,6 +818,19 @@ def test_window_quality(env):
     assert house() == {"glass": "lowe", "seal": "tight", "rooms": {"main:Den": {"glass": "single", "seal": "drafty"}}}
     env.put(url, json={"room": "main:Den"}).raise_for_status()  # back to the same as the house
     assert house() == {"glass": "lowe", "seal": "tight", "rooms": {}}
+
+
+def test_doors_by_day_and_night(env):
+    url, door = "/api/house/doors", {"main:153,66": {"day": "open", "night": "shut"}}
+    assert env.put(url, json={"doors": door}).status_code == 403
+    unlock(env)
+    for bad in ({}, {"doors": {"main:153,66": {"day": "open"}}}, {"doors": {"main:153,66": {"day": "open", "night": "gone"}}}, {"doors": {"": door["main:153,66"]}},
+                {"doors": {f"main:{n},1": door["main:153,66"] for n in range(201)}}):
+        assert env.put(url, json=bad).status_code == 422, bad
+    env.put(url, json={"doors": door}).raise_for_status()
+    assert env.get("/api/state").json()["house"]["doors"] == door
+    env.put(url, json={"doors": {}}).raise_for_status()
+    assert env.get("/api/state").json()["house"]["doors"] == {}
 
 
 def test_wind_from_another_weather_service(monkeypatch):

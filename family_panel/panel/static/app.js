@@ -256,7 +256,7 @@ let touched = Date.now();
 const idle = $("#idle");
 function drawIdle() {
   const h = +houseNow().slice(11, 13), e = loaded.soon && upcoming(onDay(loaded.soon.events, S.today));
-  const night = h >= 21 || h < 6, pictures = album.ids.length > 0 && (!night || asked);
+  const night = isNight(h), pictures = album.ids.length > 0 && (!night || asked);
   idle.className = pictures ? "photos" : night ? "night" : "";
   if (pictures && !slideTimer) nextSlide();
   if (!pictures) stopSlides();
@@ -267,6 +267,7 @@ function drawIdle() {
 }
 // The night clock and the photos stay up until Exit, so their buttons work, or the screen can be brushed, without waking the panel.
 const stays = () => atNight() || !idle.hidden && idle.className === "photos";
+const isNight = (h) => h >= 21 || h < 6;
 const atNight = () => !idle.hidden && idle.className === "night";
 let lastKeys = "";
 function drawKeys() {
@@ -690,7 +691,7 @@ function windSheet() {
 const setWind = (change) => { air.wind = { ...skies().wind, ...change }; draw(); windSheet(); };
 
 // Temperatures and vents: how warm each room would be with the wind, the windows and the vents as they are, and what to turn to even them out.
-const duct = { draft: null, lines: null, look: "", key: "", view: null, looks: "", marks: [], out: null, after: false };
+const duct = { draft: null, lines: null, look: "", key: "", view: null, looks: "", marks: [], out: null, after: false, night: null };  // night: which doors to show, or null for the ones in use now
 const PLACES = { floor: "In the floor", low: "Low on the wall", high: "High on the wall", ceiling: "In the ceiling" };
 const TURNS = { 100: "Open", 75: "¾ open", 50: "½ open", 25: "¼ open", 0: "Closed" };
 const cfm = (n) => `${Math.round(n / 5) * 5} CFM`;
@@ -713,33 +714,51 @@ function thermoRoom() {
 const inC = (f) => (f - 32) / 1.8, shown = (c) => Math.round(S.weather?.celsius ? c : c * 1.8 + 32), deg = (c) => `${shown(c)}°`;
 const between = ([a, b]) => shown(a) === shown(b) ? `about ${deg(a)}` : `${deg(a)} to ${deg(b)}`;
 const calmer = (w) => ({ wind: Math.round(w.mph / 5) * 5, from: heading(w.from) * 45 }), fives = (n, isC) => isC ? Math.round(n / 3) * 3 : Math.round(n / 5) * 5;
+// Doors inside, and how they're left by day and by night. A door is known by where it is, so a new copy of the plan keeps them.
+const innerDoors = () => air.plan.links.filter((l) => l.kind !== "gap" && !l.outside), doorKey = (l) => `${air.floor.id}:${Math.round(l.at[0])},${Math.round(l.at[1])}`;
+const doorIs = (l, when) => S.house.doors[doorKey(l)]?.[when] ?? (l.kind === "open" ? "open" : "shut"), DOOR_IS = { open: "Open", ajar: "Ajar", shut: "Shut" };
+function doorNames(l) {  // the room it closes off, then the one it opens onto: the room with fewer ways out is named first
+  const ways = (r) => air.plan.links.filter((q) => !q.outside && q.rooms.includes(r)).length, [a, b] = [...l.rooms].sort((p, q) => ways(p) - ways(q) || air.plan.area[p] - air.plan.area[q]);
+  return [air.floor.rooms[a].name, air.floor.rooms[b].name];
+}
+const doorSet = () => innerDoors().some((l) => S.house.doors[doorKey(l)]);
+// Day then night, or a single one when the doors are left the same. Until they're set, the ones opened under Fresh air are used.
+function doorCases() {
+  const inner = innerDoors(), out = [...air.open].filter((id) => !inner.some((l) => l.id === id));
+  if (!doorSet()) return [{ open: new Set(air.open) }];
+  const of = (when) => ({ open: new Set([...out, ...inner.filter((l) => doorIs(l, when) === "open").map((l) => l.id)]), ajar: new Map(inner.filter((l) => doorIs(l, when) === "ajar").map((l) => [l.id, plan.tools.AJAR])) });
+  return inner.every((l) => doorIs(l, "day") === doorIs(l, "night")) ? [of("day")] : [of("day"), of("night")];
+}
 // Weather and sensors are taken in steps, so the list holds still while somebody walks around the house with it.
 function comfortNow() {
   const v = S.house.vents, sky = skies(), { C, isC, mode, running } = sky, temps = new Map([...roomTemps()].map(([k, f]) => [k, inC(Math.round(f))]));
-  const live = sky.now && sky.real != null ? { ...calmer(sky.now), out: C(fives(sky.real, isC)), mode: running, vents: S.house.settling } : null;
-  const set = { ...calmer(sky.wind), out: C(fives(sky.outside, isC)), inside: C(sky.inside), target: C(sky.target), mode, front: sky.front, windows: sky.windows, stat: thermoRoom()?.key ?? null, live, advise: mode !== "off" && !windowsOpen() }, key = JSON.stringify([v, set, [...temps], [...air.open], [...air.fans], plan.rev, thermo()?.x, thermo()?.y]);
+  const cases = doorCases(), nightly = isNight(new Date().getHours()), lately = isNight(new Date(Date.now() - 3 * 36e5).getHours());  // rooms take a few hours to follow the doors
+  const live = sky.now && sky.real != null ? { ...calmer(sky.now), out: C(fives(sky.real, isC)), mode: running, vents: S.house.settling, doors: cases.length > 1 && lately ? 1 : 0 } : null;
+  const set = { ...calmer(sky.wind), out: C(fives(sky.outside, isC)), inside: C(sky.inside), target: C(sky.target), mode, front: sky.front, windows: sky.windows, stat: thermoRoom()?.key ?? null, live, advise: mode !== "off" && !windowsOpen() }, key = JSON.stringify([v, set, [...temps], cases.map((c) => [[...c.open], [...c.ajar || []]]), [...air.fans], plan.rev, thermo()?.x, thermo()?.y]);
   if (key !== duct.key) {
     duct.key = key;
-    duct.out = plan.tools.comfort(plan.model, v, { ...set, open: air.open, fans: air.fans }, temps, { ...plan.tools, plan: air.plan, floor: air.floor });
-    Object.assign(duct.out, { sky, set, step: new Map(duct.out.steps.map((s, i) => [s.gate.id, i])) });
+    duct.out = plan.tools.comfort(plan.model, v, { ...set, cases, fans: air.fans }, temps, { ...plan.tools, plan: air.plan, floor: air.floor });
+    Object.assign(duct.out, { sky, set, doors: cases, step: new Map(duct.out.steps.map((s, i) => [s.gate.id, i])) });
     if (!duct.out.steps.length) duct.after = false;
   }
   duct.out.sky = sky;
+  const k = duct.out.cases > 1 && (duct.night ?? nightly) ? 1 : 0;
+  if (duct.out.shows !== k) Object.assign(duct.out, duct.out.view(k), { shows: k });
   comfortView(duct.out);
   return duct.out;
 }
 const feel = (off) => off < -2.2 ? "cold" : off < -0.9 ? "cool" : off <= 0.9 ? "even" : off <= 2.2 ? "warm" : "hot";
 const stepOf = (out, v) => out.step.get(v.gate?.id) ?? out.step.get(`shutter ${v.id}`);
 function comfortView(out) {
-  const look = JSON.stringify([duct.key, plan.floor, plan.editing, duct.after]);
+  const look = JSON.stringify([duct.key, plan.floor, plan.editing, duct.after, out.shows]);
   if (look === duct.looks) return;
   duct.looks = look;
-  const { flow, set } = out, floor = plan.model.floors.find((x) => x.id === plan.floor), main = floor === air.floor, map = main ? air.plan : plan.tools.survey(floor), got = flow.share(duct.after ? out.best : flow.now).cfm, blows = new Map(flow.supplies.map((s, i) => [s.id, got[i]]));
-  const here = flow.vents.filter((x) => x.floor === floor.id && x.room), blown = here.filter((x) => x.type === "supply"), back = here.filter((x) => x.type === "return");
+  const { flow, set } = out, floor = plan.model.floors.find((x) => x.id === plan.floor), main = floor === air.floor, map = main ? air.plan : plan.tools.survey(floor), doors = out.doors[out.shows], moved = (duct.after ? out.after : out.before).air, got = flow.share(duct.after ? out.best : flow.now, moved?.stuffy).cfm, blows = new Map(flow.supplies.map((s, i) => [s.id, got[i]]));
+  const here = flow.vents.filter((x) => x.floor === floor.id && x.room), blown = here.filter((x) => x.type === "supply"), back = here.filter((x) => x.type === "return").map((x) => ({ ...x, cfm: moved ? (moved.back.get(x.room.key) || 0) * flow.total * x.face / flow.vents.reduce((s, y) => s + (y.type === "return" && y.room === x.room ? y.face : 0), 0) : x.cfm }));
   const inn = blown.reduce((s, x) => s + blows.get(x.id), 0), out_ = back.reduce((s, x) => s + x.cfm, 0), even = out_ ? inn / out_ : 0;  // what comes in on this floor goes back on this floor
   const spots = [...blown.map((x) => ({ room: x.room.room, spot: x.spot, cfm: blows.get(x.id) })), ...back.map((x) => ({ room: x.room.room, spot: x.spot, cfm: -x.cfm * even }))], net = new Map();
   for (const s of spots) net.set(s.room, (net.get(s.room) || 0) + s.cfm);
-  const moves = plan.tools.solve(map, { open: main ? air.open : new Set(map.links.filter((l) => !l.outside && l.kind !== "door").map((l) => l.id)), fans: main ? air.fans : new Set(), blown: set.mode === "off" ? null : net, wind: main ? set.wind : 0, from: set.from, front: set.front, warmth: Math.round(set.inside - set.out), leak: main ? windowLeak : undefined });
+  const moves = plan.tools.solve(map, { open: main ? doors.open : new Set(map.links.filter((l) => !l.outside && l.kind !== "door").map((l) => l.id)), ajar: main ? doors.ajar : undefined, fans: main ? air.fans : new Set(), blown: set.mode === "off" ? null : net, wind: main ? set.wind : 0, from: set.from, front: set.front, warmth: Math.round(set.inside - set.out), leak: main ? windowLeak : undefined });
   moves.spots = set.mode === "off" ? [] : spots;
   const rooms = out.rooms.filter((r) => r.floor === floor.id), at = (r) => duct.after ? r.later : r.now;
   duct.view = { ...moves, spouts: set.mode === "off" ? [] : blown.map((x) => x.spot), rooms: rooms.map((r) => ({ room: r.room, grade: r.heated ? feel(at(r) - set.target) : "none" })), tags: plan.editing ? null : new Map(rooms.filter((r) => r.heated).map((r) => [r.room, deg(at(r))])), flow: plan.tools.field(map, moves) };
@@ -798,7 +817,11 @@ const stepSays = ({ gate, from, to }) => to > from ? `Open the ${gateName(gate)}
 const roomsOf = (out, gate) => [...gate.rooms].map((r) => out.rooms.find((q) => q.key === r.key)).filter(Boolean);
 // Opened though its own room gains little by it.
 const forBlower = (s, mine, set) => s.to > s.from && !mine.some((r) => r.stat) && mine.every((r) => (set.mode === "cool" ? r.now - r.later : r.later - r.now) < 1);
-const goes = (r) => shown(r.now) === shown(r.later) ? `${deg(r.now)}` : `${deg(r.now)} → ${deg(r.later)}`;
+const change = (r) => shown(r.now) === shown(r.later) ? `${deg(r.now)}` : `${deg(r.now)} → ${deg(r.later)}`, WHEN = ["Day", "Night"];
+const goes = (r) => r.at.length < 2 || change(r.at[0]) === change(r.at[1]) ? change(r.at[0]) : `day ${change(r.at[0])}, night ${change(r.at[1])}`;
+const goesBoth = (r) => r.at.length < 2 || change(r.at[0]) === change(r.at[1]) ? `<b class="goes">${change(r)}</b>` : `<span class="both">${r.at.map((a, k) => `<small>${WHEN[k]}</small><b>${change(a)}</b>`).join("")}</span>`;
+const swing = (r, when) => Math.abs(shown(r.at[0][when]) - shown(r.at.at(-1)[when]));
+const ranges = (out, when) => { const all = Array.from({ length: out.cases }, (_, k) => between(out.range(out.view(k)[when].t))); return all.length < 2 || all[0] === all[1] ? all[0] : `${all[0]} by day and ${all[1]} at night`; };
 const sensing = (r) => r.sensor != null;
 // Less air in the thermostat's own room keeps the system running longer, and the rest of the house gets the more for it.
 const others = (s, set) => `the other rooms get${s.to > s.from ? " a little" : ""} ${s.to < s.from === (set.mode !== "cool") ? "warmer" : "cooler"}`;
@@ -809,39 +832,41 @@ function silent() {  // sensors on the plan that stopped, so a room missing its 
 }
 function jobSays(j, out) {
   const r = j.zone == null ? null : out.rooms[j.zone], to = r && deg(j.t[j.zone]), cut = Math.round(j.saves * 100), less = `about ${cut}% less ${out.set.mode === "cool" ? "cooling" : "heating"}`, all = j.gain > 0.05 ? `Rooms ${between(out.range(j.t))}${cut >= 3 ? `, with ${less}` : ""}` : `${upper(less)}. Then look at this list again`;
+  if (j.kind === "ajar") return [`Leave the ${r.name} door ajar ${out.cases > 1 ? j.case ? "at night" : "by day" : ""}`.trim(), `About three inches: ${deg(r.at[j.case].later)} → ${to}`];
   return j.kind === "seal" ? ["Seal drafts around windows and doors", all] : j.kind === "glass" ? ["Fit low-E double-pane windows", all]
     : j.kind === "pipe" ? [`Fit a larger pipe to the ${r.name} supply`, `${j.from} in to ${j.to} in: about ${deg(r.later)} → ${to}`] : [`Add a ${j.first ? "" : "second "}supply in ${r.name}`, `About ${deg(r.later)} → ${to}`];
 }
 function comfortPage() {
   if (duct.draft || plan.editing) return ventEditPage();
-  const out = comfortNow(), { flow, steps, jobs, sky, set } = out, off = set.mode === "off", now = out.range(out.before.t), then = out.range(out.after.t), windows = windowsOpen();
-  const keys = `${levelKeys()}${steps.length ? `<span class="seg" role="group" aria-label="Show temperatures"><button data-do="comfortafter" aria-pressed="${!duct.after}">Now</button><button data-do="comfortafter" data-on="1" aria-pressed="${duct.after}">After</button></span>` : ""}${levelKey()}<button class="btn" data-do="planhome">Reset view</button><button class="btn" data-do="planedit">Mark vents</button>`;
+  const out = comfortNow(), { flow, steps, jobs, sky, set } = out, off = set.mode === "off", now = ranges(out, "before"), then = ranges(out, "after"), windows = windowsOpen();
+  const keys = `${levelKeys()}${steps.length ? `<span class="seg" role="group" aria-label="Show temperatures"><button data-do="comfortafter" aria-pressed="${!duct.after}">Now</button><button data-do="comfortafter" data-on="1" aria-pressed="${duct.after}">After</button></span>` : ""}${out.cases > 1 ? `<span class="seg" role="group" aria-label="Show doors as they are">${WHEN.map((w, k) => `<button data-do="comfortdoors" data-k="${k}" aria-pressed="${out.shows === k}">${w}</button>`).join("")}</span>` : ""}${levelKey()}<button class="btn" data-do="planhome">Reset view</button><button class="btn" data-do="planedit">Mark vents</button>`;
   const top = `<div class="btns tools slim">${windKey(sky)}<button class="btn" data-do="airsystem">${RUNNING[set.mode]}</button></div>${S.house.front == null ? '<p class="warn">Tap the weather and set which way your front door faces, so the wind comes from the right side.</p>' : ""}
 `;
 
   let lead;
-  if (off) lead = `<h2>With the system off</h2><p>In about 3 hours, rooms would run ${between(now)}. Tap System off to see what the vents can do.</p>`;
-  else if (windows) lead = `<h2>With ${plural(windows, "window or door", "windows and doors")} open</h2><p>Rooms would run ${between(now)}. You opened ${windows === 1 ? "it" : "them"} under Fresh air to try. Close ${windows === 1 ? "it" : "them"} there to see which vents to change.</p><div class="btns"><button class="btn go" data-do="airshut">Close ${windows === 1 ? "it" : "them all"}</button></div>`;
-  else if (!out.piped) lead = `<h2>Mark your vents first</h2><p>With the air shared fairly, rooms would run ${between(now)}. Once your supplies, returns and dampers are on the plan, this lists what to turn.</p><div class="btns"><button class="btn go" data-do="planedit">Mark vents</button></div>`;
-  else if (!steps.length) lead = `<h2>Nothing to turn</h2><p>Rooms run ${between(now)}. ${flow.gates.length ? "No damper or shutter would even them out much more in this weather." : "Name a damper on a supply, or note the shutters, to get advice here."}</p>`;
-  else lead = `<h2>${plural(steps.length, "vent")} to change</h2><p>Rooms run ${between(now)} now. With ${steps.length === 1 ? "this" : "all of these"}, ${between(then)}. ${steps.length > 1 ? "The most helpful is first." : ""}${steps.some((s) => forBlower(s, roomsOf(out, s.gate), set)) ? " Some are to let the blower breathe." : ""}</p>
+  if (off) lead = `<h2>With the system off</h2><p>In about 3 hours, rooms would run ${now}. Tap System off to see what the vents can do.</p>`;
+  else if (windows) lead = `<h2>With ${plural(windows, "window or door", "windows and doors")} open</h2><p>Rooms would run ${now}. You opened ${windows === 1 ? "it" : "them"} under Fresh air to try. Close ${windows === 1 ? "it" : "them"} there to see which vents to change.</p><div class="btns"><button class="btn go" data-do="airshut">Close ${windows === 1 ? "it" : "them all"}</button></div>`;
+  else if (!out.piped) lead = `<h2>Mark your vents first</h2><p>With the air shared fairly, rooms would run ${now}. Once your supplies, returns and dampers are on the plan, this lists what to turn.</p><div class="btns"><button class="btn go" data-do="planedit">Mark vents</button></div>`;
+  else if (!steps.length) lead = `<h2>Nothing to turn</h2><p>Rooms run ${now}. ${flow.gates.length ? "No damper or shutter would even them out much more in this weather." : "Name a damper on a supply, or note the shutters, to get advice here."}</p>`;
+  else lead = `<h2>${plural(steps.length, "vent")} to change</h2><p>Rooms run ${now} now. With ${steps.length === 1 ? "this" : "all of these"}, ${then}. ${out.cases > 1 ? "One setting has to do for your doors by day and by night, so there's nothing to turn each evening." : ""} ${steps.length > 1 ? "The most helpful is first." : ""}${steps.some((s) => forBlower(s, roomsOf(out, s.gate), set)) ? " Some are to let the blower breathe." : ""}</p>
     ${steps.map((s, i) => { const mine = roomsOf(out, s.gate), helped = out.rooms.find((r) => r.key === s.helps); return `<button class="row step" data-do="step" data-i="${i}"><span class="num">${i + 1}</span><span class="grow"><b>${esc(upper(gateName(s.gate)))}</b><small>${esc(mine.map((r) => `${r.name} ${goes(r)}`).join(", "))}${mine.some((r) => r.stat) ? `. ${s.to > s.from ? "Lets the blower breathe. The" : "The"} thermostat is here, so ${others(s, set)}` : forBlower(s, mine, set) ? ". Lets the blower breathe" : s.to < s.from && helped && !mine.includes(helped) ? `. Leaves more for ${esc(helped.name)}` : ""}</small></span><b class="goes">${SHORT[s.from]} → ${SHORT[s.to]}</b></button>`; }).join("")}
     <div class="btns"><button class="btn" data-do="stepsdone">I've set ${steps.length === 1 ? "it" : "them all"}</button></div><p class="muted">${S.house.settling ? "Vents were turned in the last 12 hours, so the sensors haven't caught up. Wait until tomorrow before turning more." : "Give the rooms a day to settle before turning more."} ${otherWind(out)}</p>`;
   lead += silent();
   if (S.climate && !thermo()) lead += `<button class="row" data-do="thermostat"><span class="grow"><b>Mark your thermostat</b><small>Every room depends on where it is</small></span><b>›</b></button>`;
+  if (!doorSet() && innerDoors().length) lead += `<button class="row" data-do="doors"><span class="grow"><b>Set your doors</b><small>Which are open or shut, by day and at night. A shut door can change a room a lot</small></span><b>›</b></button>`;
   if (!off && out.before.short) lead += `<p class="warn">In this weather the system can't quite keep up, whatever the vents do.</p>`;
 
   // Bigger jobs: one line for each room, since a larger pipe and a second supply are two ways to do the same thing.
   const odd = out.rooms.filter((r) => r.supplies && (set.mode === "cool" ? r.odd : -r.odd) > 2.5), seen = new Set(), bigger = jobs.filter((j) => j.zone == null || !seen.has(j.zone) && seen.add(j.zone)).slice(0, 4);
   const fixes = [...odd.map((r) => `<button class="row" data-do="comfortroom" data-key="${esc(r.key)}"><span class="grow"><b>Check the ${esc(r.name)} supply</b><small>The sensor reads ${deg(r.sensor)}, but these settings should give about ${deg(r.sensor - r.odd)}</small></span><b>›</b></button>`),
     ...bigger.map((j) => { const [title, says] = jobSays(j, out); return j.zone == null ? `<button class="row" data-do="airglass"><span class="grow"><b>${title}</b><small>${says}</small></span><b>›</b></button>` : `<button class="row" data-do="comfortroom" data-key="${esc(out.rooms[j.zone].key)}"><span class="grow"><b>${esc(title)}</b><small>${says}</small></span><b>›</b></button>`; })].join("");
-  const rooms = out.rooms.filter((r) => r.heated).sort((a, b) => a.now - b.now).map((r) => `<button class="row" data-do="comfortroom" data-key="${esc(r.key)}"><i class="feel ${feel(r.now - set.target)}"></i><span class="grow"><b>${esc(r.name)}</b><small>${FEELS[feel(r.now - set.target)]}${sensing(r) ? ` · sensor ${deg(r.sensor)}` : ""}${r.stat ? " · thermostat" : ""}${out.piped && !r.supplies ? " · no supply" : ""}</small></span><b class="goes">${goes(r)}</b></button>`).join("");
+  const rooms = out.rooms.filter((r) => r.heated).sort((a, b) => Math.min(...a.at.map((x) => x.now)) - Math.min(...b.at.map((x) => x.now))).map((r) => `<button class="row" data-do="comfortroom" data-key="${esc(r.key)}"><i class="feel ${feel(r.now - set.target)}"></i><span class="grow"><b>${esc(r.name)}</b><small>${FEELS[feel(r.now - set.target)]}${sensing(r) ? ` · sensor ${deg(r.sensor)}` : ""}${r.stat ? " · thermostat" : ""}${out.piped && !r.supplies ? " · no supply" : ""}</small></span>${goesBoth(r)}</button>`).join("");
   return planPage(keys, "", "", `${top}${lead}${fixes ? `<h2 class="gap">${steps.length ? "What turning vents can't fix" : "Bigger jobs that would help"}</h2>${fixes}` : ""}<h2 class="gap">Rooms, coldest first</h2>${rooms}<h2 class="gap">Your setup</h2>${setupRows(out)}
     <p class="muted">An estimate${out.tuned ? `, matched to your ${plural(out.rooms.filter(sensing).length, "room sensor")}` : ""}. ${thermoRoom() ? "" : "It takes the thermostat's setting as the average of the main floor. "}${out.rooms.filter(sensing).length < 3 ? "A temperature sensor in more rooms makes it better." : ""} ${set.mode === "cool" ? "It assumes a sunny afternoon." : "It leaves out sunshine."}</p>`);
 }
 // How the same settings would do on a calm day, or on a windy one when it's calm now.
 function otherWind(out) {
-  const { set } = out, windy = set.wind >= 10, w = { ...set, wind: windy ? 0 : 20 }, r = out.range(out.in(w, out.best).t);
+  const { set } = out, windy = set.wind >= 10, w = { ...set, wind: windy ? 0 : 20 }, r = Array.from({ length: out.cases }, (_, k) => out.range(out.view(k).in(w, out.best).t)).reduce((a, b) => [Math.min(a[0], b[0]), Math.max(a[1], b[1])]);
   return windy ? `On a calm day the same settings give ${between(r)}.` : `In a 20 mph ${LONG[heading(set.from)]} wind the same settings give ${between(r)}.`;
 }
 function setupRows({ flow }) {
@@ -849,7 +874,7 @@ function setupRows({ flow }) {
   const shut = flow.dampers.filter((d) => d.open <= 25).length, { have, want, count } = flow.returns;
   const small = flow.carries < flow.total * 0.75 && flow.measured < n;
   return `${flow.dampers.length ? row("dampers", "Dampers", `${flow.dampers.length} marked${shut ? `, ${shut} closed or nearly` : ""}`) : ""}${n ? row("shutters", "Shutters", noted ? `${noted} of ${n} noted. The rest count as open` : "Not noted, so they count as open") : ""}
-    ${row("airglass", "Windows", w.glass ? `${PANES[w.glass]}, ${SEALS[w.seal].toLowerCase()}` : "Not set. Counted as double pane, average")}${n ? row("ventair", "Pipes and returns", count && have < want * 0.8 ? "The returns look small" : small ? "The pipes look small" : !count ? "No returns marked" : "Large enough") : ""}${row("ventsystem", "System size", `${v.tons} tons`)}${S.climate ? row("thermostat", "Thermostat", !thermo() ? "Not marked yet" : thermoSays()) : ""}`;
+    ${row("airglass", "Windows", w.glass ? `${PANES[w.glass]}, ${SEALS[w.seal].toLowerCase()}` : "Not set. Counted as double pane, average")}${innerDoors().length ? row("doors", "Doors", !doorSet() ? "Not set. Counted as the plan shows them" : ["day", "night"].map((w) => { const n = innerDoors().filter((l) => doorIs(l, w) !== "open").length; return `${n || "none"} shut${innerDoors().some((l) => doorIs(l, w) === "ajar") ? " or ajar" : ""} ${w === "day" ? "by day" : "at night"}`; }).join(", ")) : ""}${n ? row("ventair", "Pipes and returns", count && have < want * 0.8 ? "The returns look small" : small ? "The pipes look small" : !count ? "No returns marked" : "Large enough") : ""}${row("ventsystem", "System size", `${v.tons} tons`)}${S.climate ? row("thermostat", "Thermostat", !thermo() ? "Not marked yet" : thermoSays()) : ""}`;
 }
 const thermoSays = () => { const r = thermoRoom(); return !r ? "Not near a heated room" : r.inside ? esc(r.name) : `Next to ${esc(r.name)}`; };
 function thermostatSheet() {
@@ -885,7 +910,7 @@ function comfortRoomSheet(key) {
   const winds = set.wind && r.floor === air.floor.id ? COMPASS.map((_, n) => [out.in({ ...set, from: n * 45 }).t[i], n]).sort((a, b) => a[0] - b[0]) : [], [low, high] = [winds[0], winds.at(-1)];
   const drafts = !winds.length ? "" : high[0] - low[0] < 0.8 ? `<p>The wind's direction makes little difference here.</p>` : `<p>At ${set.wind} mph it's coolest with wind from the ${LONG[low[1]]} (${deg(low[0])}) and warmest with wind from the ${LONG[high[1]]} (${deg(high[0])}).</p>`;
   const bad = r.supplies && (set.mode === "cool" ? r.odd : -r.odd) > 2.5, jobs = out.jobs.filter((j) => j.zone === i);
-  open(`<h1>${esc(r.name)}</h1><p>${set.mode === "off" ? "In about 3 hours with the system off, about" : "About"} <b>${deg(r.now)}</b>${sensing(r) ? `. The sensor reads ${deg(r.sensor)}` : ""}.${shown(r.now) === shown(r.later) ? "" : ` With the changes, <b>${deg(r.later)}</b>.`}</p>
+  open(`<h1>${esc(r.name)}</h1><p>${set.mode === "off" ? "In about 3 hours with the system off, about" : "About"} <b>${r.at.length < 2 || shown(r.at[0].now) === shown(r.at[1].now) ? deg(r.now) : `${deg(r.at[0].now)} by day and ${deg(r.at[1].now)} at night`}</b>${sensing(r) ? `. The sensor reads ${deg(r.sensor)}` : ""}.${change(r) === deg(r.now) && r.at.every((a) => change(a) === deg(a.now)) ? "" : ` With the changes, <b>${r.at.length < 2 || shown(r.at[0].later) === shown(r.at[1].later) ? deg(r.later) : `${deg(r.at[0].later)} by day and ${deg(r.at[1].later)} at night`}</b>.`}${swing(r, "now") > 2 ? ` The doors make a ${swing(r, "now")}° difference here${swing(r, "later") < swing(r, "now") ? `, or ${swing(r, "later")}° with the changes` : ""}.` : ""}</p>
     ${r.supplies && set.mode !== "off" ? `<p>${r.below ? `Gets about ${cfm(r.cfm)}.` : r.stat ? `Gets about ${cfm(r.cfm)}.` : `Gets about ${cfm(r.cfm)}. Sitting at ${deg(set.target)} would take about ${cfm(r.need)}.`}</p>` : r.supplies ? "" : out.piped ? `<p>No supply is marked here, so its ${set.mode === "cool" ? "cooling" : "heat"} comes from the rooms beside it.</p>` : ""}
     ${r.stat && set.mode !== "off" ? `<p>The thermostat is here, so the ${set.mode === "cool" ? "cooling" : "heating"} runs until this room reaches ${deg(set.target)}. Its vents change every other room.</p>` : ""}
     ${bad ? `<h3>Check the supply first</h3><p>These settings should give about ${deg(r.sensor - r.odd)}. Something the plan doesn't show is making the difference. Feel for air at the grille, check that the damper really turned and the pipe is attached, and look for drafts near the sensor.</p>` : ""}
@@ -901,7 +926,7 @@ function stepSheet(i) {
   stepping = s;
   const mine = roomsOf(out, s.gate), helped = out.rooms.find((r) => r.key === s.helps), less = s.to < s.from;
   open(`<h1>${esc(stepSays(s))}</h1><p>It's ${TURNS[s.from].toLowerCase()} now. Turn it by hand, then tap Done here.</p>
-    ${mine.map((r) => `<div class="row"><b class="grow">${esc(r.name)}</b><b class="goes">${goes(r)}</b></div>`).join("")}<p class="muted">${out.steps.length > 1 ? "That's with every change on the list made. " : ""}${mine.some((r) => r.stat) ? `${less ? "The" : "This lets the blower breathe. The"} thermostat is in this room, so ${others(s, out.set)}.` : less && helped && !mine.includes(helped) ? `Turning this down leaves more air for ${esc(helped.name)}.` : s.gate.wide ? "This pipe has its own damper, so leave the shutter open and use the damper: it's quieter." : ""}</p>
+    ${mine.map((r) => `<div class="row"><b class="grow">${esc(r.name)}</b>${goesBoth(r)}</div>`).join("")}<p class="muted">${out.steps.length > 1 ? "That's with every change on the list made. " : ""}${mine.some((r) => r.stat) ? `${less ? "The" : "This lets the blower breathe. The"} thermostat is in this room, so ${others(s, out.set)}.` : less && helped && !mine.includes(helped) ? `Turning this down leaves more air for ${esc(helped.name)}.` : s.gate.wide ? "This pipe has its own damper, so leave the shutter open and use the damper: it's quieter." : ""}</p>
     <div class="btns"><button class="btn" data-do="close">Not yet</button><button class="btn go" data-do="stepdone">Done</button></div>
     <div class="btns"><button class="btn" data-do="${s.gate.vent ? "shutter" : "damper"}" data-id="${s.gate.vent ? s.gate.vent.id : s.gate.id}">It's at another position</button></div>`, true);
 }
@@ -919,6 +944,21 @@ function dampersSheet() {
   const { flow, best } = comfortNow();
   open(`<h1>Dampers</h1><p>Where each one is now. Tap one to note a different position.</p>${flow.dampers.map((d) => `<button class="row" data-do="damper" data-id="${d.id}"><span class="grow"><b>${esc(damperName(d.name))}</b><small>${esc([...d.rooms].map((r) => r.name).join(", ") || "No supply")}${(best.get(d.id) ?? d.open) === d.open ? "" : ` · suggested: ${TURNS[best.get(d.id)].toLowerCase()}`}</small></span><b>${TURNS[d.open]}</b></button>`).join("")}
     <div class="btns"><button class="btn" data-do="close">Close</button></div>`, true);
+}
+// How each door is usually left. The estimates go by it; nothing in the house moves.
+function doorsSheet() {
+  const pick = (l, w, says) => `<select data-door="${doorKey(l)}" data-when="${w}" aria-label="${esc(doorNames(l)[0])}, ${says}">${Object.entries(DOOR_IS).map(([k, t]) => `<option value="${k}" ${doorIs(l, w) === k ? "selected" : ""}>${t}</option>`).join("")}</select>`;
+  open(`<h1>Doors</h1><p>How do you usually leave each one? The list then picks vent settings that suit both. If there's no door there, leave it open.</p>
+    <div class="doors"><span></span><b>Day</b><b>Night</b>${innerDoors().map((l) => { const [a, b] = doorNames(l); return `<span><b>${esc(a)}</b><small>to ${esc(b)}</small></span>${pick(l, "day", "by day")}${pick(l, "night", "at night")}`; }).join("")}</div>
+    <p class="muted">Night is 9 PM to 6 AM. Ajar is about three inches.</p><div class="btns"><button class="btn" data-do="close">Cancel</button><button class="btn go" data-do="doorssave">Save</button></div>`);
+}
+function saveDoors() {
+  const doors = {};
+  for (const s of sheet.querySelectorAll("[data-door]")) (doors[s.dataset.door] ||= {})[s.dataset.when] = s.value;
+  asGrownUp(async () => {
+    if (await attempt(() => api("PUT", "api/house/doors", { doors: { ...S.house.doors, ...doors } }))) { if (sheet.open) sheet.close(); toast("Doors saved"); }
+    refresh(false);
+  });
 }
 function airPathSheet() {
   const { flow } = comfortNow(), { have, want, count } = flow.returns, n = flow.supplies.length, fast = flow.mains.filter((m) => m.fpm > 1000), small = flow.carries < flow.total * 0.75 && flow.measured < n;
@@ -1803,6 +1843,8 @@ const ACT = {
   ductsave: saveDuct,
   ductremove: () => { const { id } = ducting; asGrownUp(async () => { if (await attempt(() => api("DELETE", `api/house/ducts/${id}`))) { sheet.close(); toast("Duct removed"); } refresh(false); }); },
   comfortroom: (d) => comfortRoomSheet(d.key),
+  comfortdoors: (d) => { duct.night = d.k === "1"; draw(); },
+  doors: doorsSheet, doorssave: saveDoors,
   comfortafter: (d) => { duct.after = Boolean(d.on); draw(); },
   step: (d) => stepSheet(+d.i),
   stepdone: () => setGates([[stepping.gate, stepping.to]], "Noted. Give the rooms a day to settle."),

@@ -46,8 +46,8 @@ const uneven = run({ wind: 0, cfm: [100, 300] }), windward = run({ cfm: [100, 30
 assert.ok(uneven.west < uneven.east - 2 && windward.east - windward.west > uneven.east - uneven.west, "less air and more wind both cool a room");
 assert.ok(Math.abs(helped.east - helped.west) < 1, "more air on the windy side makes up for the wind");
 near(uneven.mean, 20);
-const quick = windward.it.quick(windward.t)(new Map([["main:0", 100], ["main:1", 300]]));
+const quick = windward.it.quick(windward)(new Map([["main:0", 100], ["main:1", 300]]));
 near(quick[0], windward.west, 0.1);
-const needs = run().it.needs(run().t);
+const needs = run().it.needs(run());
 assert.ok(needs[0] > needs[1] && Math.abs(needs[0] + needs[1] - 1) < 1e-9, "the windy side needs more");
 near(run({ cfm: [200 * needs[0], 200 * needs[1]] }).west, 20, 0.2);

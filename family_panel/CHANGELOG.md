@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.0
+- Temps and vents counts the doors inside. Under Your setup, tap Doors and say which are open, ajar or shut by day and at night.
+- The list picks one group of vent settings that suits both, so there's nothing to turn each evening. Each room shows its day and night temperature, now and after the changes, and Day and Night switch the picture.
+- When the vents can't make up for a shut door, it says which one to leave ajar.
+- The estimate now counts the air the blower draws back through the returns and mixes, and how a shut door holds air in or out of a room.
+
 ## 0.16.1
 - Photos page: a photo with no date or no town says so on its picture, and you can show only those.
 - Fill in dates and towns is its own button. It never adds a photo, so you can pick as many as you like, and it's much quicker because only a tiny copy is sent. Adding photos the slideshow already has is quicker too.

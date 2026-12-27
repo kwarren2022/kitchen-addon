@@ -101,6 +101,14 @@ class House:
             pass
         except (OSError, ValueError, TypeError) as exc:
             log.error("Couldn't read the kinds of window (%s). Set them again in the 3D house.", exc)
+        self.doors_file = folder / "house-doors.json"
+        self.doors: dict[str, dict] = {}  # "floor:x,y" of a door inside to how it's left by day and by night
+        try:
+            self.doors = dict(json.loads(self.doors_file.read_text(encoding="utf-8")))
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError) as exc:
+            log.error("Couldn't read how the doors are left (%s). Set them again in the 3D house.", exc)
         # A picture of the property from above, and two spots in it that are known on the plan.
         self.yard_file, self.yard_info = folder / "house-yard.jpg", folder / "house-yard.json"
         self.yard: dict | None = None
@@ -148,6 +156,10 @@ class House:
         elif kind:
             self.windows |= kind
         self._write(self.windows_file, json.dumps(self.windows, indent=1))
+
+    def set_doors(self, doors: dict[str, dict]) -> None:
+        self._write(self.doors_file, json.dumps(doors, indent=1))
+        self.doors = doors
 
     def save_vents(self) -> None:
         used = {v["damper"] for v in self.vents["vents"]}

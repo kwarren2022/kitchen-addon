@@ -2,11 +2,13 @@
 //
 // Every room loses heat through its outside walls, glass, ceiling and floor, trades it with its neighbors, and is cooled
 // or warmed by the outdoor air that the wind drives through it. The heating or cooling reaches each room in proportion to
-// the air its vents blow, so the wind and the vents are weighed together.
+// the air its vents blow, so the wind and the vents are weighed together. While the blower runs it also draws air back
+// from the rooms with returns and mixes it, and what a room is blown beyond its return has to leave by the door.
 
 const BTU = 0.5275;       // BTU an hour per °F to watts per °C
 const WATTS = 0.2931;     // BTU an hour to watts
 const AIR = 1206;         // watts per °C carried by a cubic metre of air a second
+const CFM = 2118.88;      // m³/s to cubic feet a minute
 const MASS = 100000;      // joules per °C stored by a square metre of an ordinary wooden house
 const RATED = 1 / 26;     // the wind a window's rating is measured in, as a resistance (m²·°C per watt)
 const HOURS = 3;          // with the system off, look this far ahead
@@ -50,8 +52,16 @@ export function house(parts, floor, result, glass, set) {
     const s = zones.map((z) => cfm ? cfm.get(z.key) || 0 : z.heated ? Math.max(z.feet * 0.04, loss(z, 0, { u: 0.45 }) + z.garage * z.high * 0.05) : 0), all = s.reduce((a, b) => a + b, 0);
     return s.map((v, i) => (all ? v / all : 0) * (cellar ? 1 - DUCTS : 1) + (cellar && zones[i].below ? DUCTS * zones[i].feet / cellar : 0));
   };
+  // blow: what the blower does while it runs, { cfm: Map of room key to air blown in, back: Map of room key to its share of the air drawn back, ways: the openings, from solve, with the blower on }.
+  // A Map of the air alone leaves out the mixing and the doors. duty: the part of the time it runs.
+  const given = (blow) => blow instanceof Map ? { cfm: blow } : blow || {};
+  const mix = (K, { cfm, back }, duty) => {
+    if (!cfm || !back || !duty) return K;
+    for (const [key, q] of cfm) { const i = at.get(key), g = q / CFM * AIR * duty; if (i == null) continue; K[i][i] += g; for (const [from, part] of back) K[i][at.get(from)] -= g * part; }
+    return K;
+  };
   // The equations at these temperatures. extra: watts per °C that tie a room to how warm it was a moment ago.
-  const network = (t, more, extra, was) => {
+  const network = (t, more, extra, was, ways, duty = 0) => {
     const K = zones.map(() => new Array(n).fill(0)), b = gains.map((g, i) => g + (more?.[i] || 0));
     const tie = (i, j, k) => { K[i][i] += k; if (j == null) b[i] += k * set.out; else K[i][j] -= k; };
     zones.forEach((z, i) => {
@@ -62,12 +72,14 @@ export function house(parts, floor, result, glass, set) {
       const under = at.get(z.under);
       if (under != null) { tie(i, under, z.feet * 0.2 * BTU); tie(under, i, z.feet * 0.2 * BTU); }
     });
-    for (const w of result.ways) {
+    const pass = (w, part) => {
+      if (!part) return;
       const apart = w.a != null && w.b != null ? Math.max(0.2, Math.abs(t[w.a] - t[w.b])) : 0;
       const trade = w.outside || !w.open ? w.trade : Math.max(0, 0.2 * w.area * Math.sqrt(9.81 * w.high * apart / 293) - Math.abs(w.flow) / 2);
-      if (w.b != null) tie(w.b, w.a, (Math.max(0, w.flow) + trade) * AIR);
-      if (w.a != null) tie(w.a, w.b, (Math.max(0, -w.flow) + trade) * AIR);
-    }
+      if (w.b != null) tie(w.b, w.a, (Math.max(0, w.flow) + trade) * AIR * part);
+      if (w.a != null) tie(w.a, w.b, (Math.max(0, -w.flow) + trade) * AIR * part);
+    };
+    result.ways.forEach((w, k) => { pass(w, ways ? 1 - duty : 1); if (ways) pass(ways[k], duty); });
     return { K, b };
   };
   const run = (base, more) => {  // as much heating or cooling as the thermostat asks for
@@ -76,31 +88,44 @@ export function house(parts, floor, result, glass, set) {
   };
 
   // Where every room settles. more: watts added to each room, for what a sensor shows and the estimate misses.
-  const settle = (cfm, more) => {
-    let t = zones.map(() => set.inside), out = { t, watts: 0 };
+  const settle = (air, more) => {
+    const blow = given(air);
+    let t = zones.map(() => set.inside), out = { t, watts: 0 }, duty = 0;
     if (set.mode === "off") {
       const step = 900, hold = zones.map((z) => z.feet * 0.0929 * MASS / step);
       for (let s = 0; s < HOURS * 3600 / step; s++) { const { K, b } = network(t, more, hold, t); t = solveLinear(K, b); }
       out.t = t;
     } else {
-      const share = reach(cfm);
-      for (let turn = 0; turn < 12; turn++) {  // rooms further apart in temperature trade more air
-        const { K, b } = network(t, more), base = solveLinear(K.map((r) => [...r]), b);
-        out = run(base, solveLinear(K, [...share])); t = t.map((v, i) => (v + out.t[i]) / 2);
+      const share = reach(blow.cfm);
+      for (let turn = 0; turn < 16; turn++) {  // rooms further apart in temperature trade more air
+        const { K, b } = network(t, more, null, null, blow.ways, duty); mix(K, blow, duty);
+        out = run(...solveBoth(K, b, [...share])); duty = (duty + Math.min(1, Math.abs(out.watts) / (limit || 1))) / 2; t = t.map((v, i) => (v + out.t[i]) / 2);
       }
     }
-    return { t: out.t, btu: Math.abs(out.watts) / WATTS, short: Boolean(out.short), mean: mean(out.t) };
+    return { t: out.t, duty, btu: Math.abs(out.watts) / WATTS, short: Boolean(out.short), mean: mean(out.t) };
   };
-  // The same thing with the trade between rooms held as it is at these temperatures: quick enough to try hundreds of settings.
-  const quick = (t, more) => {
-    const { K, b } = network(t, more), flip = zones.map((_, j) => solveLinear(K.map((r) => [...r]), zones.map((_, i) => i === j ? 1 : 0))), base = zones.map((_, i) => flip.reduce((s, col, j) => s + col[i] * b[j], 0));
-    return (cfm) => { const share = reach(cfm); return run(base, zones.map((_, i) => flip.reduce((s, col, j) => s + col[i] * share[j], 0))).t; };
+  // The same thing with the air through the doors held as it is once settled (from settle, with blow): quick enough to try hundreds of settings.
+  const quick = ({ t, duty }, more, air) => {
+    const blow = given(air), { K, b } = network(t, more, null, null, blow.ways, duty);
+    return (cfm) => { const M = mix(K.map((r) => [...r]), { cfm, back: blow.back }, duty); return run(...solveBoth(M, [...b], reach(cfm))).t; };
   };
   // Air each room would need to sit at the thermostat's setting, as a share of all of it.
-  const needs = (t, more) => {
-    const { K, b } = network(t, more), sign = cooling ? -1 : 1, w = zones.map((z, i) => z.heated && !z.below ? Math.max(0, sign * (K[i].reduce((s, k, j) => s + k * (zones[j].heated && !zones[j].below ? set.target : t[j]), 0) - b[i])) : 0);
+  // Two right-hand sides at once, for the price of one.
+  const solveBoth = (K, b, c) => {
+    for (let i = 0; i < n; i++) {
+      let p = i;
+      for (let r = i + 1; r < n; r++) if (Math.abs(K[r][i]) > Math.abs(K[p][i])) p = r;
+      if (p !== i) { [K[i], K[p]] = [K[p], K[i]]; [b[i], b[p]] = [b[p], b[i]]; [c[i], c[p]] = [c[p], c[i]]; }
+      const top = K[i];
+      for (let r = i + 1; r < n; r++) { const row = K[r], f = row[i] / top[i]; if (f) { for (let k = i; k < n; k++) row[k] -= f * top[k]; b[r] -= f * b[i]; c[r] -= f * c[i]; } }
+    }
+    for (let i = n - 1; i >= 0; i--) { for (let k = i + 1; k < n; k++) { b[i] -= K[i][k] * b[k]; c[i] -= K[i][k] * c[k]; } b[i] /= K[i][i]; c[i] /= K[i][i]; }
+    return [b, c];
+  };
+  const needs = ({ t, duty }, more, air) => {
+    const { K, b } = network(t, more, null, null, given(air).ways, duty), sign = cooling ? -1 : 1, w = zones.map((z, i) => z.heated && !z.below ? Math.max(0, sign * (K[i].reduce((s, k, j) => s + k * (zones[j].heated && !zones[j].below ? set.target : t[j]), 0) - b[i])) : 0);
     const all = w.reduce((a, b) => a + b, 0);
     return w.map((v) => all ? v / all : 0);
   };
-  return { zones, at, stat, settle, quick, needs, stiff: (t) => network(t).K.map((r, i) => r[i]) };
+  return { zones, at, stat, settle, quick, needs, stiff: ({ t, duty }, air) => { const blow = given(air); return mix(network(t, null, null, null, blow.ways, duty).K, blow, duty).map((r, i) => r[i]); } };
 }

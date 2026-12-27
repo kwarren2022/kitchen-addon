@@ -145,7 +145,7 @@ counted together, and lists what to turn to even the rooms out:
 - **Vents to change:** the most helpful first, with where each damper or shutter is now, where to turn it, and what that does to
   the room. The numbers match the yellow ones on the picture. Turn it by hand, then tap it and **Done** (grown-up PIN). The
   panel can't move a damper.
-- **What turning vents can't fix:** bigger jobs, such as a larger pipe, a second supply or sealing drafts, each tried in the same
+- **What turning vents can't fix:** a door to leave ajar, and bigger jobs such as a larger pipe, a second supply or sealing drafts, each tried in the same
   estimate. A room whose sensor reads far from what its settings should give is listed as one to check.
 - **Rooms:** coldest first, now and after the changes. Tap one for its air, its vents, its windows and which wind suits it.
 
@@ -161,6 +161,13 @@ Where a pipe has its own damper, the shutter is best left open, because a half-s
 Room sensors make the estimate better: mark one on the plan, or list it in `temperatures` under the same name as a room. The
 estimate is matched to them in the present weather. After turning vents, give the rooms a day before going by the list again.
 A sensor that has sent nothing for 4 hours is left out until it reports again.
+
+**Your setup → Doors** says how each door inside is usually left, by day and at night (grown-up PIN): open, ajar (about three
+inches) or shut. A shut room can't share warmth with the hall and has only the gap under the door to pass air, so a room short
+of air gets much colder with its door shut. Dampers stay where they are all day, so the list picks the settings that do best for
+both. Each room then shows a day and a night temperature, and **Day** and **Night** switch the picture. If a shut door still
+leaves a room far off, the list suggests leaving it ajar. Night is 9 PM to 6 AM. Until the doors are set they count as the plan
+shows them, or as opened under **Fresh air**.
 
 **Your setup → Thermostat** marks where the thermostat hangs (grown-up PIN). The heating or cooling runs until that room reaches the
 setting, so the other rooms are worked out from there. In a hall, the nearest room stands in for it. Less air in the
