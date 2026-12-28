@@ -904,3 +904,42 @@ def test_undo_a_wrong_tick(env):
     dishes = "/api/chores/input_boolean.chore_sam_dishwasher"
     env.put(dishes, json={"on": True}).raise_for_status()
     assert env.put(dishes, json={"on": False}).status_code == 403
+
+
+def test_electricity_now_and_by_hour_or_day(env):
+    s = env.get("/api/state").json()
+    assert s["power"] == 1234.4 and s["has_power"] and s["has_energy"]
+    now = fake_ha.datetime.now(fake_ha.TZ)
+    day = env.get("/api/energy").raise_for_status().json()
+    assert len(day["bars"]) in (23, 24, 25) and day["bars"][0]["at"] == f"{T}T00:00" and sum(b["now"] for b in day["bars"]) == 1
+    if now.hour:  # finished hours aren't counted twice with the 5-minute history
+        assert 0.5 <= day["bars"][0]["kwh"] <= 1 and day["bars"][0]["cost"] == pytest.approx(day["bars"][0]["kwh"] / 4, abs=1e-3)
+    if now.hour < 22:
+        assert day["bars"][-1]["kwh"] is None
+    week = env.get("/api/energy?show=week").json()["bars"]
+    assert [b["at"][:10] for b in week] == [str(T - timedelta(n)) for n in range(6, -1, -1)]
+    assert all(14 < b["kwh"] < 33 for b in week[:-1])
+    month = env.get("/api/energy?show=month").json()["bars"]
+    assert len(month) == 30 and month[0]["kwh"] is None and month[-2]["kwh"] == week[-2]["kwh"]
+    assert env.get("/api/energy?show=year").status_code == 422
+
+
+def test_power_reaches_screens_without_a_refresh(env):
+    from websockets.sync.client import connect
+    with connect(str(env.base_url).replace("http", "ws").rstrip("/") + "/ws") as sock:
+        import json
+        rev = json.loads(sock.recv(timeout=5))["rev"]
+        httpx.post(env.ha + "/_put", json={"id": "sensor.power", "state": "2210"})
+        assert json.loads(sock.recv(timeout=5)) == {"power": 2210.0}
+        httpx.post(env.ha + "/_put", json={"id": "sensor.power", "state": "unavailable"})
+        assert json.loads(sock.recv(timeout=5)) == {"power": None}
+    assert env.get("/api/rev").json()["rev"] == rev
+
+
+def test_days_when_the_clocks_change():
+    sys.path.insert(0, str(run_panel.ROOT / "family_panel"))
+    from panel.energy import slots
+    at = lambda m, d: fake_ha.datetime(2026, m, d, 12, tzinfo=fake_ha.TZ)
+    assert [len(slots("day", at(*d))) for d in ((3, 8), (11, 1), (7, 4))] == [23, 25, 24]
+    week = slots("week", at(3, 10))
+    assert all(a[1] == b[0] for a, b in zip(week, week[1:])) and sum((e - s).total_seconds() for s, e in week) == 167 * 3600

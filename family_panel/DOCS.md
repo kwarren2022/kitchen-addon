@@ -33,6 +33,8 @@ night_lights:               # optional: buttons on the dim night clock
 speakers:
   - entity: media_player.kitchen
     name: Kitchen
+power: sensor.house_power                   # optional: watts right now
+energy: sensor.house_electricity            # optional: kWh total, for the graph
 cameras:                    # optional
   - entity: camera.driveway
     name: Driveway
@@ -101,6 +103,12 @@ list pages one tap away. **Photos** starts the slideshow.
 Landscape screens at least 940 pixels wide get a layout made for reading from across the room. **Today** shows the day, chores,
 upkeep, meals and the house without scrolling, and chores and lights can be switched there. It sizes itself to the screen, so
 the tablet's own display size setting can stay as it is. Phones and smaller or squarer tablets keep the scrolling layout.
+
+## Electricity
+
+With `power` and `energy` set, **House** shows what the house is using right now and a graph of today by the hour, or the last
+7 or 30 days. Tap a bar for its amount. The cost shows too once the kWh sensor has a price in Home Assistant's **Energy** dashboard.
+Home Assistant updates the graph every 5 minutes.
 
 ## Cameras
 

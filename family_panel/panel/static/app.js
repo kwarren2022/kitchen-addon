@@ -131,6 +131,7 @@ async function refresh(all = true) {
     if (all) await Promise.all([
       ...early,
       loadEvents("soon", S.today, addDays(S.today, 8)).catch((e) => { loaded.soon ??= { key: S.today, events: [], problems: [], error: e.message }; }),
+      tab === "House" ? loadUse() : 0,
       tab === "Calendar" ? loadEvents("month", start, addDays(start, 42)).catch((e) => toast(e.message)) : 0,
     ]);
   } catch { online = false; }
@@ -155,7 +156,8 @@ function connect() {
   const ping = setInterval(() => sock.readyState === 1 && sock.send("ping"), 25000);
   let first = true;
   sock.onmessage = (m) => {
-    const { rev, all } = JSON.parse(m.data);
+    const { rev, all, power: watts } = JSON.parse(m.data);
+    if (rev === undefined) { if (S) { S.power = watts; showWatts(); } return; }
     newest = rev;
     // The first message after a dropped connection may stand for changes of any kind.
     if (!S) { if (!busy) refreshSoon(true); }
@@ -1245,6 +1247,54 @@ function dial() {
     ${target != null ? '<button class="btn square" data-do="temp" data-n="1" aria-label="Warmer">+</button>' : ""}</div>`;
 }
 
+// ---- electricity ------------------------------------------------------------
+const use = { show: "day", bar: null, got: {}, error: "" };
+const kwhSays = (n) => n == null ? "–" : `${n < 10 ? n.toFixed(2) : n < 100 ? n.toFixed(1) : Math.round(n)} kWh`;
+const wattsSay = (w) => w == null ? "–" : Math.round(w).toLocaleString("en-US");
+function showWatts() {  // on its own, so the page isn't redrawn every few seconds
+  const el = $("#watts");
+  if (el) el.textContent = wattsSay(S.power);
+}
+async function loadUse() {
+  if (!S?.has_energy) return;
+  const show = use.show;
+  try { use.got[show] = await api("GET", `api/energy?show=${show}`); use.error = ""; } catch (e) { use.error = e.message; }
+  if (tab === "House") draw();
+}
+const hourSays = (h) => `${h % 12 || 12} ${h % 24 < 12 ? "AM" : "PM"}`;
+function barSays(b, days) {
+  if (days) return b.at.slice(0, 10) === S.today ? "Today so far" : fmt(b.at, { weekday: "long", month: "short", day: "numeric" });
+  const h = +b.at.slice(11, 13);
+  return b.now ? `Since ${hourSays(h)}` : `${hourSays(h)} to ${hourSays(h + 1)}`;
+}
+function topOf(most) {  // a round number at or above the tallest bar, that also halves neatly
+  const ten = 10 ** Math.floor(Math.log10(most));
+  return [1, 1.5, 2, 3, 4, 5, 6, 8, 10].find((n) => n * ten >= most * 0.999) * ten;
+}
+function electricity() {
+  if (!S.has_power && !S.has_energy) return "";
+  const now = S.has_power ? `<div class="watts"><strong id="watts">${wattsSay(S.power)}</strong> watts<small>${S.power == null ? "The power sensor is offline" : "Right now"}</small></div>` : "";
+  if (!S.has_energy) return `<section class="power"><h2>Electricity</h2><div class="powercard">${now}</div></section>`;
+  const got = use.got[use.show], days = use.show !== "day";
+  const pick = `<div class="seg" role="group" aria-label="How far back">${[["day", "Today"], ["week", "7 days"], ["month", "30 days"]].map(([k, says]) => `<button data-do="use" data-show="${k}" aria-pressed="${k === use.show}">${says}</button>`).join("")}</div>`;
+  let sums = "", graph = `<p class="muted">${use.error ? esc(use.error) : "Loading…"}</p>`;
+  if (got) {
+    const money = (n) => n == null ? "" : new Intl.NumberFormat("en-US", { style: "currency", currency: got.currency }).format(n);
+    const bar = got.bars[use.bar], some = got.bars.filter((b) => b.kwh != null);
+    const name = bar ? barSays(bar, days) : { day: "Today so far", week: "Last 7 days", month: "Last 30 days" }[use.show], shown = bar || got;
+    sums = `<div class="sums" role="status"><small>${name}</small><b>${shown.kwh == null ? "Nothing recorded" : kwhSays(shown.kwh)}</b>${shown.cost != null ? `<b>${money(shown.cost)}</b>` : ""}</div>`;
+    if (some.length) {
+      const top = topOf(Math.max(...some.map((b) => b.kwh), 0.01)), n = got.bars.length;
+      const under = (b, i) => days ? n === 7 ? fmt(b.at, { weekday: "short" }) : (n - 1 - i) % 7 ? "" : fmt(b.at, { month: "short", day: "numeric" })
+        : i % 6 ? "" : hourSays(+b.at.slice(11, 13));
+      graph = `<div class="graph ${n === 7 ? "week" : ""}"><div class="scale" aria-hidden="true">${[1, 0.5, 0].map((k) => `<span style="bottom:${k * 100}%">${+(top * k).toPrecision(3)}${k === 1 ? " kWh" : ""}</span>`).join("")}</div>
+        <div class="plot">${got.bars.map((b, i) => `<button data-do="usebar" data-n="${i}" ${b.kwh == null ? "disabled" : ""} aria-pressed="${i === use.bar}" aria-label="${barSays(b, days)}, ${kwhSays(b.kwh)}${b.cost != null ? `, ${money(b.cost)}` : ""}">${b.kwh ? `<i style="height:${(b.kwh / top * 100).toFixed(1)}%">${n === 7 ? `<em>${b.kwh < 10 ? b.kwh.toFixed(1) : Math.round(b.kwh)}</em>` : ""}</i>` : ""}<span>${under(b, i)}</span></button>`).join("")}</div></div>`;
+    } else graph = '<p class="muted">Nothing recorded for this time yet.</p>';
+    if (use.error) graph += `<p class="muted">Couldn't update the graph. ${esc(use.error)}</p>`;
+  }
+  return `<section class="power"><h2>Electricity</h2><div class="powercard"><div class="about">${now}${sums}</div><div class="grow">${pick}${graph}</div></div></section>`;
+}
+
 // Today on the wall: the day, the chores and the house on one screen, with nothing to scroll.
 function board() {
   const soon = loaded.soon, today = onDay(soon?.events, S.today), next = upcoming(today);
@@ -1363,7 +1413,7 @@ const VIEWS = {
         <button class="btn" data-do="play" data-id="${esc(s.id)}">${s.state === "paused" ? "Play" : "Pause"}</button>` : ""}</div>`;
     }).join("")}` : "";
     return `<header><h1>House</h1><button class="btn" data-do="tab" data-tab="Plan">3D house</button>${S.internet ? `<span class="aside">Internet is ${S.internet === "on" ? "up" : "down"}</span>` : ""}</header>
-      <div class="cols two three">${thermostat || temps ? `<section>${thermostat}${temps}</section>` : ""}${lights}<section>${speakers}${slides}</section></div>`;
+      <div class="cols two three">${thermostat || temps ? `<section>${thermostat}${temps}</section>` : ""}${electricity()}${lights}<section>${speakers}${slides}</section></div>`;
   },
 
   Cameras() {
@@ -1798,7 +1848,9 @@ function goTo(path) {  // move Home Assistant itself to another sidebar page
 // ---- taps -------------------------------------------------------------------
 const findJob = (id) => S.upkeep.jobs.find((j) => j.id === id);
 const ACT = {
-  tab: (d) => { tab = d.tab; only = ""; if (!sending) sentSays = ""; plan.editing = false; plan.show = "lights"; plan.placing = plan.lot = duct.draft = null; choosing = false; picked.clear(); history.replaceState(null, "", "#" + tab); scrollTo(0, 0); draw(); if (tab === "Calendar") refresh(); },
+  tab: (d) => { tab = d.tab; only = ""; if (!sending) sentSays = ""; plan.editing = false; plan.show = "lights"; plan.placing = plan.lot = duct.draft = null; choosing = false; picked.clear(); history.replaceState(null, "", "#" + tab); scrollTo(0, 0); draw(); if (tab === "Calendar") refresh(); if (tab === "House") loadUse(); },
+  use: (d) => { use.show = d.show; use.bar = null; draw(); loadUse(); },
+  usebar: (d) => { use.bar = use.bar === +d.n && !use.hover ? null : +d.n; draw(); },
   close: () => sheet.close(),
   watch: () => openDoor(),
   cam: (d) => openDoor(0, S.cameras.find((c) => c.id === d.id)),
@@ -2045,6 +2097,19 @@ const ACT = {
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-do]");
   if (b && !b.disabled) ACT[b.dataset.do](b.dataset, b, e);
+});
+document.addEventListener("keydown", (e) => {  // arrow keys walk along the graph
+  const step = { ArrowLeft: "previousElementSibling", ArrowRight: "nextElementSibling" }[e.key];
+  let to = step && e.target.closest?.(".plot button");
+  if (!to) return;
+  do to = to[step]; while (to?.disabled);
+  to?.focus();
+});
+// A mouse shows each bar's amount as it passes over; a tap or a click picks one.
+document.addEventListener("pointerover", (e) => {
+  const b = e.pointerType === "mouse" && e.target.closest(".plot button");
+  if (!b && use.hover) { use.hover = false; use.bar = null; draw(); }
+  else if (b && !b.disabled && use.bar !== +b.dataset.n) { use.hover = true; use.bar = +b.dataset.n; draw(); }
 });
 document.addEventListener("keydown", (e) => {
   if (!sheet.open || !$(".pad", sheet)) return;

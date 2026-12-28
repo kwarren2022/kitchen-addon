@@ -6,7 +6,7 @@
 :root {
   --paper: #f3f6f1; --surface: #fff; --ink: #17322a; --muted: #5d7066; --line: #d6dfd8;
   --sign: #24573f; --sign-ink: #fff; --sticker: #f5c518; --sticker-ink: #2a2200;
-  --danger: #b3261e; --focus: #1f6feb;
+  --bar: #1f8058; --danger: #b3261e; --focus: #1f6feb;
   --safe-b: env(safe-area-inset-bottom, 0px);
   --z: 1;
   color-scheme: light;
@@ -14,7 +14,7 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --paper: #0f1f19; --surface: #17302a; --ink: #e7efe9; --muted: #9bb0a5; --line: #2a4a40;
-    --sign: #2f7352; --danger: #ff8a80; --focus: #8ab4ff; color-scheme: dark;
+    --sign: #2f7352; --bar: #58b088; --danger: #ff8a80; --focus: #8ab4ff; color-scheme: dark;
   }
 }
 * { box-sizing: border-box; }
@@ -441,6 +441,40 @@ input:not([type=checkbox]), select, textarea {
   .three { grid-template-columns: 1.2fr 1fr 1fr; }
   .calw { grid-template-columns: 2fr 1fr; }
 }
+/* electricity: a row of its own across the page, except on phones */
+.powercard { background: var(--surface); border-radius: 10px; padding: 14px; display: grid; gap: 14px; }
+.about { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; }
+.watts strong { font-size: 44px; line-height: 1; }
+.watts small, .sums small { display: block; }
+.sums { text-align: right; }
+.sums b { display: inline-block; font-size: 20px; white-space: nowrap; }
+.sums b + b { margin-left: 12px; }
+.powercard .seg { background: var(--paper); }
+.graph { display: flex; margin-top: 28px; height: 190px; padding-bottom: 24px; }
+.scale { position: relative; flex: none; width: 44px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.scale span { position: absolute; left: 0; transform: translateY(50%); white-space: nowrap; line-height: 1; }
+.scale span:first-child { transform: translateY(-3px); }
+.plot {
+  flex: 1; min-width: 0; display: flex;
+  background: linear-gradient(var(--line), var(--line)) 0 0 / 100% 1px, linear-gradient(var(--line), var(--line)) 0 50% / 100% 1px, linear-gradient(var(--muted), var(--muted)) 0 100% / 100% 1px;
+  background-repeat: no-repeat;
+}
+.plot button { position: relative; flex: 1 1 0; min-width: 0; padding: 0; display: flex; align-items: flex-end; justify-content: center; }
+.plot i { position: relative; width: calc(100% - 2px); max-width: 24px; min-height: 2px; background: var(--bar); border-radius: 4px 4px 0 0; }
+.plot [aria-pressed=true] i { background: var(--ink); }
+.week i { max-width: 48px; }
+.plot em { position: absolute; bottom: calc(100% + 2px); left: 50%; transform: translateX(-50%); font: 700 15px/1.1 "Atkinson Hyperlegible Next", system-ui, sans-serif; color: var(--ink); background: var(--surface); padding: 0 4px; white-space: nowrap; }
+.plot span { position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); white-space: nowrap; font-size: 13px; line-height: 1.2; color: var(--muted); }
+/* thirty narrow bars: the last date would stick out */
+.plot button:nth-child(30) span { left: auto; right: 0; transform: none; }
+@media (min-width: 720px) {
+  .power { order: -1; grid-column: 1 / -1; }
+  .powercard { grid-template-columns: 200px minmax(0, 1fr); gap: 24px; }
+  .about { flex-direction: column; align-items: flex-start; justify-content: space-between; }
+  .sums { text-align: left; }
+  .graph { height: 176px; margin-top: 28px; }
+}
+
 /* wall screens: drawn for 1280 by 720, enlarged by --z (see measure() in app.js) */
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .wall body { padding-left: calc(92px * var(--z)); }

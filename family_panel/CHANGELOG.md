@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.18.0
+- House shows the electricity being used right now, updated every few seconds, and a graph of today by the hour, the last 7 days or the last 30. Tap a bar for its kWh and cost. Choose the two sensors on the Configuration tab.
+
 ## 0.17.0
 - Temps and vents counts the doors inside. Under Your setup, tap Doors and say which are open, ajar or shut by day and at night.
 - The list picks one group of vent settings that suits both, so there's nothing to turn each evening. Each room shows its day and night temperature, now and after the changes, and Day and Night switch the picture.

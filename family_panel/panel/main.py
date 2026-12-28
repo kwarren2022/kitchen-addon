@@ -25,12 +25,13 @@ from pydantic import BaseModel, Field, model_validator
 from . import pdfcal, settings
 from .dinners import Dinners
 from .doorbell import Camera, Doorbell
+from .energy import Energy
 from .ha import HAError, HomeAssistant
 from .house import SWITCHED, House, Kind, Model, Point, kind_of
 from .photos import MAX_BYTES, MOST, NotAPhoto, Photos
 from .upkeep import MOST as MOST_JOBS, Upkeep, should_tell
 
-VERSION = "0.17.0"
+VERSION = "0.18.0"
 STATIC_DIR = Path(__file__).parent / "static"
 INGRESS_IP = "172.30.32.2"  # the only address Home Assistant's sign-in proxy calls from
 CAN_CREATE, CAN_DELETE, CAN_UPDATE = 1, 2, 4  # CalendarEntityFeature
@@ -69,6 +70,15 @@ class Hub:
             except Exception:
                 self.sockets.discard(sock)
 
+    async def power(self, watts: float | None):
+        """House power changes every few seconds, so screens get just the number and don't fetch anything."""
+        async def send(sock):
+            try:
+                await asyncio.wait_for(sock.send_json({"power": watts}), 5)
+            except Exception:
+                self.sockets.discard(sock)
+        await asyncio.gather(*(send(s) for s in list(self.sockets)))
+
 
 hub = Hub()
 
@@ -87,6 +97,8 @@ WATCHED = {PARENT_MODE, opts["doorbell_camera"], opts["doorbell_ring"], opts["we
 
 async def ha_changed(entities: set[str]) -> None:
     global _shown
+    if opts["power"] and opts["power"] in entities:
+        background(hub.power(ha.number(opts["power"])))
     if not entities:  # lost Home Assistant
         _shown = None
         await hub.changed()
@@ -138,6 +150,7 @@ ha = HomeAssistant(os.environ.get("HA_API_URL", "http://supervisor/core/api"),
                    os.environ.get("HA_WS_URL", "ws://supervisor/core/websocket"), TOKEN, ha_changed)
 photos = Photos()
 doorbell = Doorbell(opts["doorbell_camera"], opts["doorbell_ring"])
+energy = Energy(opts["energy"]) if opts["energy"] else None
 cameras = {c["entity"]: Camera(c["entity"], c["name"]) for c in opts["cameras"]}
 upkeep = Upkeep()
 dinners = Dinners()
@@ -317,7 +330,7 @@ async def state():
                       for i in out[opts["reward_claims"]]["items"]]
         except (HAError, KeyError, TypeError) as exc:
             log.warning("Couldn't read the rewards to hand out: %s", exc)
-    return {"rev": hub.rev, "claims": claims, **snapshot()}
+    return {"rev": hub.rev, "claims": claims, "power": ha.number(opts["power"]) if opts["power"] else None, **snapshot()}
 
 
 def snapshot() -> dict:
@@ -337,6 +350,7 @@ def snapshot() -> dict:
         "climate": climate_out(), "internet": ha.state(opts["internet"]) if opts["internet"] else None,
         "temperatures": [{**device(t), **reading(t["entity"])} for t in opts["temperatures"]],
         "lights": [device(x) for x in opts["lights"]], "night_lights": [device(x) for x in opts["night_lights"]],
+        "has_power": bool(opts["power"]), "has_energy": energy is not None,
         "speakers": [{**device(s), "title": ha.attr(s["entity"], "media_title"),
                       "volume": ha.attr(s["entity"], "volume_level")} for s in opts["speakers"]],
         "cameras": [{"id": c["entity"], "name": c["name"], "wide": bool(c.get("wide")),
@@ -346,6 +360,13 @@ def snapshot() -> dict:
         "house": {"rev": house.rev, "front": house.front, "vents": {k: v for k, v in house.vents.items() if k != "turned"}, "settling": house.settling(), "windows": house.windows, "doors": house.doors, "yard": house.yard, "lot": house.lot, "marks": [{**m, **reading(m["entity"])}
                                               for m in house.marks]},
     }
+
+
+@app.get("/api/energy")
+async def energy_used(show: Literal["day", "week", "month"] = "day"):
+    if energy is None:
+        raise fail("Add the energy sensor on this app's Configuration tab.", 404)
+    return await energy.out(ha, show)
 
 
 _forecast: dict = {"at": 0.0, "data": None}

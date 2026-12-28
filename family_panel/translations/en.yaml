@@ -26,6 +26,12 @@ configuration:
   doorbell_ring:
     name: Doorbell button
     description: What changes when somebody rings, such as event.doorbell_doorbell or a binary sensor.
+  power:
+    name: House power
+    description: A sensor with the power the house is using right now, in watts, such as sensor.house_power. Leave empty if you have none.
+  energy:
+    name: House electricity
+    description: A sensor that counts the kWh used, such as sensor.house_electricity. House shows its history as a graph, with the cost if Home Assistant's Energy dashboard has a price for it.
   cameras:
     name: Cameras
     description: Camera entities to show under House > Cameras. Turn on wide for a camera whose picture looks squeezed, to stretch it to 16:9.

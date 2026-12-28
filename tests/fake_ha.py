@@ -56,6 +56,7 @@ STATES = {
     "switch.gazebo": ("on", {}), "switch.night": ("off", {}), "switch.secret": ("off", {}), "switch.shed": ("off", {}),
     "media_player.kitchen": ("playing", {"media_title": "Holiday mix", "volume_level": 0.4}), "media_player.yard": ("off", {}),
     "binary_sensor.internet": ("on", {}),
+    "sensor.power": ("1234.4", {"unit_of_measurement": "W"}), "sensor.kwh": ("812.5", {}), "sensor.kwh_cost": ("180", {}),
     "camera.front": ("idle", {}), "camera.side": ("idle", {}), "camera.shed": ("unavailable", {}), "camera.secret": ("idle", {}),
     "camera.door": ("idle", {}), "event.door": ("2026-01-01T12:00:00.000+00:00", {"event_type": "ring"}),
     "binary_sensor.door": ("off", {}),
@@ -73,7 +74,7 @@ REPORTED = {"sensor.loft": CHANGED["sensor.loft"], "sensor.cellar": NOW}
 
 OPTIONS = {
     "climate": "climate.thermostat", "internet": "binary_sensor.internet", "idle_minutes": 0,
-    "doorbell_camera": "camera.door", "doorbell_ring": "event.door",
+    "doorbell_camera": "camera.door", "doorbell_ring": "event.door", "power": "sensor.power", "energy": "sensor.kwh",
     "cameras": [{"entity": "camera.front", "name": "Front yard", "wide": True}, {"entity": "camera.side", "name": "Driveway"}, {"entity": "camera.shed", "name": "Shed"}],
     "calendars": [{"entity": "calendar.sam", "name": "Sam"}, {"entity": "calendar.alex", "name": "Alex", "person": "person.alex"},
                   {"entity": "calendar.rex", "name": "Pets"}, {"entity": "calendar.house", "name": "Home", "color": "#4A5058"},
@@ -94,6 +95,21 @@ async def put(eid, state=None, **attrs):
     diff = {"+": {**({"s": state} if state is not None else {}), **({"a": attrs} if attrs else {})}}
     for sock, sub in list(clients):
         await sock.send_json({"id": sub, "type": "event", "event": {"c": {eid: diff}}})
+
+
+def statistics(m):
+    """Every past hour since 20 days ago; the hour under way only in 5-minute pieces, like the real one."""
+    assert m["types"] == ["change"]
+    step = {"hour": 3600, "5minute": 300}[m["period"]]
+    asked, now = datetime.fromisoformat(m["start_time"]).timestamp(), datetime.now(TZ).timestamp()
+    t = max(-(-asked // step) * step, now // 3600 * 3600 - 20 * 86400)
+    rows = []
+    while t + step <= now:
+        h = datetime.fromtimestamp(t, TZ).hour
+        kwh = (0.5 + (1.4 if 17 <= h < 21 else 0.6 if 7 <= h < 9 else 0) + (t // 86400 % 5) * 0.12) * step / 3600
+        rows.append((t, kwh))
+        t += step
+    return {s: [{"start": t * 1000, "end": (t + step) * 1000, "change": k * (0.25 if s.endswith("_cost") else 1)} for t, k in rows] for s in m["statistic_ids"]}
 
 
 async def service(name, eid, data):
@@ -185,7 +201,7 @@ async def ws(sock: WebSocket):
             result, error = None, None
             try:
                 if m["type"] == "get_config":
-                    result = {"time_zone": str(TZ)}
+                    result = {"time_zone": str(TZ), "currency": "USD"}
                 elif m["type"] == "get_services":
                     result = {"notify": {"mobile_app_alex_phone": {}, "mobile_app_jo_phone": {}, "persistent_notification": {}}, "light": {}}
                 elif m["type"] == "subscribe_entities":
@@ -193,6 +209,8 @@ async def ws(sock: WebSocket):
                     clients.append(mine)
                 elif m["type"] == "automation/config":
                     result = {"config": {"actions": [{"variables": {"chore_points": POINTS}}]}}
+                elif m["type"] == "recorder/statistics_during_period":
+                    result = statistics(m)
                 elif m["type"] == "camera/webrtc/get_client_config":
                     result = {"configuration": {"iceServers": []}}
                 elif m["type"] == "camera/webrtc/offer":
