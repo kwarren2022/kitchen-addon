@@ -668,16 +668,19 @@ function openShortcutHelp() {
         <textarea class="code" readonly rows="3" aria-label="Shortcut script">${esc(SHORTCUT_JS)}</textarea></li>
       <li>Open the <b>Shortcuts</b> app, tap <b>+</b>, and name the shortcut <b>Add to Kitchen List</b>.
         If you already have it, open that one and replace its script and its Copy to Clipboard action.</li>
-      <li>Tap the <b>ⓘ</b> (or the shortcut's name, then <b>Details</b>), turn on <b>Show in Share Sheet</b>, and set it to receive only <b>Safari web pages</b>.</li>
-      <li>Add the action <b>Run JavaScript on Web Page</b>. Delete the sample script and paste the one you copied.</li>
+      <li>Tap the <b>ⓘ</b> (or the shortcut's name, then <b>Details</b>), turn on <b>Show in Share Sheet</b>. In the <b>Receive</b> step that appears, tap the list of types, clear it, and pick only <b>Safari web pages</b>.</li>
+      <li>Add the action <b>Run JavaScript on Web Page</b>. Delete the sample script and paste the one you copied.
+        <br>Its top line must say <b>Run JavaScript on Shortcut Input</b>. If it shows a faint <b>Web Page</b>, tap that, then <b>Select Variable</b>, then <b>Shortcut Input</b>.</li>
       <li>Add the Home Assistant action <b>Perform action</b>.
         <br><b>Action:</b> search for <code>addon_stdin</code> and pick <b>Write data to app stdin (legacy)</b>.
-        <br><b>Action data:</b> clear the box, then pick <b>JavaScript Result</b> above the keyboard.</li>
+        <br><b>Action data:</b> delete the <code>{}</code>, then pick <b>JavaScript Result</b> above the keyboard.</li>
       <li>Add the action <b>Open URLs</b> and type: <code>${esc(HA_APP_URL)}</code></li>
       <li>On the iPhone, go to <b>Settings › Apps › Shortcuts › Advanced</b> (older iPhones: Settings › Shortcuts › Advanced) and turn on <b>Allow Running Scripts</b>.</li>
     </ol>
     <p class="hint"><b>Using it:</b> in Safari, open a recipe, tap <b>Share</b>, then <b>Add to Kitchen List</b>
       (the first time, tap <b>Allow</b>). This app opens and says the recipe was added.</p>
+    <p class="hint"><b>If it says a required key is missing at 'addon':</b> the page didn't reach the script. Check the
+      <b>Shortcut Input</b> and <b>JavaScript Result</b> parts above, and start it from Safari's Share button.</p>
     <p class="hint"><b>If Perform action is refused:</b> Home Assistant only lets administrators use that action. On that
       person's iPhone, use <b>Copy to Clipboard</b> in its place, then tap Add recipe › <b>Paste recipe from Safari</b> here.</p>`,
   (sheet) => {

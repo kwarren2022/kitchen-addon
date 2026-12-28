@@ -21,7 +21,7 @@ from starlette.concurrency import run_in_threadpool
 from . import hasync, importers, inbox, parsing
 from .db import Database, NotFound
 
-VERSION = "0.10.0"
+VERSION = "0.10.1"
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 IMAGE_DIR = DATA_DIR / "images"
 STATIC_DIR = Path(__file__).parent / "static"

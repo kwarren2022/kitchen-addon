@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.10.1
+- Set up the Shortcut: clearer steps for choosing Shortcut Input and JavaScript Result, and what to check when it says a required key is missing.
+
 ## 0.10.0
 - Recipes from sites that turn apps away: the iPhone Shortcut now sends the page from Safari straight to Kitchen List, with nothing to copy or paste. It needs a one-time change: Recipes › Add recipe › Set up the Shortcut. The old Shortcut still works with Paste recipe from Safari.
 - When a site turns a link away, the app says so and opens the page for you to send from Safari.

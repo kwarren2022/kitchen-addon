@@ -29,7 +29,8 @@ button, is in the app: **Recipes → Add recipe → Set up the Shortcut**. In sh
 
 1. Shortcuts app → **+** → name it **Add to Kitchen List**. In its details, turn on **Show in Share Sheet**
    and receive only **Safari web pages**.
-2. Actions: **Run JavaScript on Web Page** (paste the script from the app); Home Assistant's **Perform
+2. Actions: **Run JavaScript on Web Page** (paste the script from the app; its top
+   line must say **on Shortcut Input**); Home Assistant's **Perform
    action** with the action `hassio.addon_stdin` and **JavaScript Result** as its action data; **Open URLs**
    with `homeassistant://navigate/d612428c_kitchen_list`.
 3. iPhone Settings → Apps → Shortcuts → Advanced → turn on **Allow Running Scripts**.
