@@ -5,6 +5,7 @@ import io
 import json
 import os
 import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -140,7 +141,7 @@ def test_blocked_site_gets_a_useful_message(monkeypatch):
     class Resp:
         status_code, text, url = 403, "Forbidden", "https://www.blog.example/r"
     monkeypatch.setattr(importers.requests, "get", lambda *a, **k: Resp())
-    with pytest.raises(importers.ImportError_, match="blog.example doesn't let apps read") as e:
+    with pytest.raises(importers.ImportError_, match="blog.example only opens in a real browser") as e:
         importers.from_url("https://www.blog.example/r")
     assert "print view" not in str(e.value)
 
@@ -346,7 +347,7 @@ def test_old_database_is_upgraded(tmp_path):
     old.close()
     d = dbmod.Database(path)
     assert d._one("SELECT value FROM meta WHERE key = 'schema_version'")[0] == str(dbmod.SCHEMA_VERSION)
-    d.set_planned(1, True, "Sam")
+    d.plan(1, "Sam")
     assert d.planned() == [{"id": 1, "title": "Old favorite"}]
     dbmod.Database(path)  # opening again doesn't re-run the upgrade
 
@@ -707,3 +708,160 @@ def test_import_text_endpoint(client):
     assert rec["title"] == "Crispy Garlic Parmesan Potatoes" and len(rec["ingredients"]) == 5
     bad = client.post("api/recipes/import-text", json={"text": "hello there"})
     assert bad.status_code >= 400 and "ingredients" in bad.json()["detail"]
+
+
+# ---- 0.10.0: ratings, history, and pages sent straight from the Shortcut ----------
+
+def test_ratings(client):
+    rid = client.post("/api/recipes", json={"title": "Tacos", "rating": 4}).json()["id"]
+    other = client.post("/api/recipes", json={"title": "Soup"}).json()["id"]
+    rated = lambda: {r["id"]: r["rating"] for r in client.get("/api/recipes").json()["recipes"]}
+    assert rated() == {rid: 4, other: None}
+    client.patch(f"/api/recipes/{rid}", json={"title": "Fish tacos"})
+    assert rated()[rid] == 4  # editing the rest leaves the stars alone
+    for bad in (0, 6, "lots"):
+        assert client.patch(f"/api/recipes/{rid}", json={"rating": bad}).status_code == 422
+    client.patch(f"/api/recipes/{other}", json={"rating": 2})
+    backup = client.get("/api/export").content
+    assert client.patch(f"/api/recipes/{rid}", json={"rating": None}).status_code == 200 and rated()[rid] is None
+    ids = client.post("/api/recipes/import-file", files={"file": ("b.json", backup)}).json()["ids"]
+    assert [rated()[i] for i in ids] == [4, 2]
+    assert [importers.stars(v) for v in (5, 0, None, True, 9, "4")] == [5, None, None, None, None, None]
+
+
+def _age_plan(client, rid, days):
+    """Pretend it went on the want-to-cook list some days ago."""
+    from datetime import datetime, timedelta, timezone
+    from app import main
+    main.db.conn.execute("UPDATE recipes SET planned_at = ? WHERE id = ?",
+                         ((datetime.now(timezone.utc) - timedelta(days=days)).isoformat(), rid))
+
+
+def test_history_keeps_what_was_made_and_what_wasnt(client):
+    make = lambda t: client.post("/api/recipes", json={"title": t, "ingredients": ["1 lb beef"]}).json()["id"]
+    plan = lambda i, **k: client.put(f"/api/recipes/{i}/planned", json=k).json()
+    hist = lambda: [(h["title"], h["made"], bool(h["shopped_at"])) for h in client.get("/api/history").json()["entries"]]
+    tacos, soup, stew = make("Tacos"), make("Soup"), make("Stew")
+    lid = client.get("/api/state").json()["list_id"]
+
+    # Tapped on and off again: nothing to remember.
+    plan(tacos, planned=True)
+    assert plan(tacos, planned=False, made=False)["in_history"] is False and hist() == []
+
+    # Groceries bought, never made: kept, and says so.
+    plan(tacos, planned=True)
+    client.post(f"/api/recipes/{tacos}/to-list", json={"list_id": lid, "ingredients": ["1 lb beef"]})
+    assert client.get("/api/planned").json()["recipes"][0]["shopped_at"]
+    assert plan(tacos, planned=False, made=False)["in_history"] is True
+    assert plan(tacos, planned=False, made=False)["in_history"] is False  # a second phone doesn't add it twice
+    assert hist() == [("Tacos", False, True)]
+
+    # Wanted a while without shopping counts too.
+    plan(soup, planned=True)
+    _age_plan(client, soup, 3)
+    plan(soup, planned=False, made=False)
+    assert hist() == [("Soup", False, False), ("Tacos", False, True)]
+
+    # Wanted again: it leaves the not-made ones and still knows about the groceries. Then it gets made.
+    plan(tacos, planned=True)
+    assert hist() == [("Soup", False, False)]
+    assert client.get("/api/planned").json()["recipes"][0]["shopped_at"]
+    plan(tacos, planned=False)  # Family Panel's Cooked it sends just this
+    assert hist()[0] == ("Tacos", True, True)
+    r = client.get(f"/api/recipes/{tacos}").json()
+    assert (r["made_count"], r["planned_at"], r["shopped_at"]) == (1, None, None) and r["last_made"]
+
+    # Cooked without ever being on the list; a double tap counts once.
+    for _ in range(2):
+        assert client.post(f"/api/recipes/{stew}/made").status_code == 200
+    assert client.get(f"/api/recipes/{stew}").json()["made_count"] == 1
+    assert client.post("/api/recipes/999/made").status_code == 404
+
+    # Fixing an entry, and deleting the recipe or the entry.
+    e = next(h for h in client.get("/api/history").json()["entries"] if h["title"] == "Soup")
+    client.patch(f"/api/history/{e['id']}", json={"made": True, "day": "2026-01-05"})
+    client.delete(f"/api/recipes/{soup}")
+    last = client.get("/api/history").json()["entries"][-1]
+    assert (last["title"], last["made"], last["ended_at"][:10], last["recipe_id"]) == ("Soup", True, "2026-01-05", None)
+    assert client.delete(f"/api/history/{e['id']}").status_code == 200
+    assert client.delete(f"/api/history/{e['id']}").status_code == 404 and len(hist()) == 2
+
+
+def test_upgrade_from_0_9_keeps_plans_and_finds_their_groceries(tmp_path):
+    import sqlite3
+    from app import db as dbmod
+    path = tmp_path / "kitchen.db"
+    old = sqlite3.connect(path)
+    old.executescript(dbmod.SCHEMA)
+    old.execute("INSERT INTO meta(key, value) VALUES ('schema_version', '5')")
+    for step in range(2, 6):
+        for sql in dbmod.MIGRATIONS[step]:
+            old.execute(sql)
+    old.execute("INSERT INTO lists VALUES (1, 'Groceries', 0, 'x')")
+    for rid, planned in ((1, "2026-12-01T00:00:00+00:00"), (2, "2026-12-01T00:00:00+00:00"), (3, None)):
+        old.execute("INSERT INTO recipes(id, title, planned_at, created_at, updated_at) VALUES (?, 'R', ?, 'x', 'x')", (rid, planned))
+    old.execute("INSERT INTO items(id, list_id, name, name_key, created_at) VALUES (1, 1, 'Beef', 'beef', '2026-12-02T00:00:00+00:00')")
+    old.executemany("INSERT INTO item_recipes VALUES (1, ?)", [(1,), (3,)])
+    old.commit()
+    old.close()
+    d = dbmod.Database(path)
+    assert [(r["id"], r["rating"], r["shopped_at"]) for r in d.all_recipes_full()] == [
+        (1, None, "2026-12-02T00:00:00+00:00"), (2, None, None), (3, None, None)]
+    assert len(d.planned()) == 2 and d.history() == []
+
+
+def test_page_from_shortcut_needs_no_paste(client):
+    """The Shortcut's page comes in on standard input as one line, and every phone hears what came of it."""
+    import asyncio
+    from app import inbox, main
+    send = lambda msg: asyncio.run(main.page_arrived(json.dumps(msg).encode()))
+    news = lambda: client.get("/api/state").json()["arrived"]
+    assert news() is None
+    page = {"kitchenList": 1, "url": "https://blocked.example/chili", "html": RECIPE_HTML}
+    send(page)
+    first = news()
+    assert first["existing"] is False and client.get(f"/api/recipes/{first['id']}").json()["title"] == first["title"]
+    send(json.dumps(page))  # Home Assistant quotes it when the Shortcut passes text
+    assert news()["existing"] is True and news()["id"] == first["id"]
+    send({**page, "html": "<html><body>Ten best chilis</body></html>"})
+    assert "recipe" in news()["error"]
+    send({**page, "html": ""})
+    assert "empty page" in news()["error"]
+    before = news()
+    send({"hello": 1})
+    asyncio.run(main.page_arrived(b"not json"))
+    assert news() == before
+    main.arrived["at"] -= main.ARRIVED_FOR
+    assert news() is None
+
+    r, w = os.pipe()  # lines split anywhere, a blank one, and one that's too big
+    got = []
+    thread = inbox.start(got.append, r)
+    inbox_max, inbox.MAX_LINE = inbox.MAX_LINE, 100
+    try:
+        for part in (b'{"a":', b' 1}\n\n{"b"', b": 2}\n", b"x" * 150, b"xx\n", b"last\n"):
+            os.write(w, part)
+            time.sleep(0.05)
+        os.close(w)
+        thread.join(5)
+    finally:
+        inbox.MAX_LINE = inbox_max
+        os.close(r)
+    assert got == [b'{"a": 1}', b'{"b": 2}', b"last"]
+
+
+def test_blocked_link_says_so(client, monkeypatch):
+    class Resp:
+        status_code, headers, url = 403, {"cf-mitigated": "challenge"}, "https://blog.example/r"
+    monkeypatch.setattr(importers.requests, "get", lambda *a, **k: Resp())
+    out = client.post("/api/recipes/import-url", json={"url": "https://blog.example/r"})
+    assert out.status_code == 422 and out.json()["blocked"] is True
+    assert client.post("/api/recipes/import-url", json={"url": "nope"}).json()["blocked"] is False
+
+
+def test_steps_from_markup_only_recipe_card():
+    html = """<html><head><title>Risotto</title></head><body><div class="h-recipe jetpack-recipe" itemscope
+      itemtype="https://schema.org/Recipe"><h3 itemprop="name">Risotto</h3><ul><li itemprop="recipeIngredient">1 cup rice</li></ul>
+      <div class="jetpack-recipe-directions e-instructions"><strong>Heat oven:</strong> To 350.</p> <p>Bake <a href="#">it</a>.</p></div>
+      </div></body></html>"""
+    assert importers.from_html(html, "https://e.com/r")["instructions"] == ["Heat oven: To 350.", "Bake it."]

@@ -4,12 +4,12 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from . import parsing
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 # Run in order on databases older than SCHEMA_VERSION. Each step only adds; nothing is rewritten.
 MIGRATIONS = {
@@ -37,6 +37,24 @@ MIGRATIONS = {
              recipe_id  INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
              PRIMARY KEY (item_id, recipe_id))""",
         "INSERT OR IGNORE INTO item_recipes(item_id, recipe_id) SELECT id, recipe_id FROM items WHERE recipe_id IS NOT NULL"],
+    # 0.10.0: star ratings, and what happened to each meal that was wanted: made, or taken off unmade.
+    # recipes.shopped_at is when its groceries were last added to a list, while the meal is still ahead.
+    # The title is copied so the history still reads right after a recipe is deleted.
+    6: ["ALTER TABLE recipes ADD COLUMN rating INTEGER CHECK (rating IS NULL OR rating BETWEEN 1 AND 5)",
+        "ALTER TABLE recipes ADD COLUMN shopped_at TEXT",
+        """CREATE TABLE cook_history (
+             id          INTEGER PRIMARY KEY,
+             recipe_id   INTEGER REFERENCES recipes(id) ON DELETE SET NULL,
+             title       TEXT    NOT NULL,
+             made        INTEGER NOT NULL CHECK (made IN (0, 1)),
+             wanted_at   TEXT,
+             wanted_by   TEXT,
+             shopped_at  TEXT,
+             ended_at    TEXT    NOT NULL,
+             ended_by    TEXT)""",
+        "CREATE INDEX idx_cook_history_recipe ON cook_history(recipe_id)",
+        """UPDATE recipes SET shopped_at = (SELECT MIN(i.created_at) FROM items i JOIN item_recipes ir
+             ON ir.item_id = i.id WHERE ir.recipe_id = recipes.id) WHERE planned_at IS NOT NULL"""],
 }
 
 SCHEMA = """
@@ -102,6 +120,10 @@ CREATE TABLE IF NOT EXISTS meta (
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _age(stamp: str) -> timedelta:
+    return datetime.now(timezone.utc) - datetime.fromisoformat(stamp)
 
 
 class NotFound(Exception):
@@ -328,7 +350,8 @@ class Database:
 
     # ---- recipes --------------------------------------------------------------
     _RECIPE_FIELDS = ("title", "description", "source_url", "image", "servings", "prep_time",
-                      "cook_time", "total_time", "ingredients", "instructions", "notes", "tags", "favorite")
+                      "cook_time", "total_time", "ingredients", "instructions", "notes", "tags", "favorite",
+                      "rating")
 
     @staticmethod
     def _recipe_out(row: sqlite3.Row) -> dict:
@@ -340,7 +363,7 @@ class Database:
 
     def recipes(self, q: str = "") -> list[dict]:
         with self.lock:
-            sql = "SELECT id, title, image, total_time, prep_time, cook_time, tags, favorite, planned_at FROM recipes"
+            sql = "SELECT id, title, image, total_time, prep_time, cook_time, tags, favorite, rating, planned_at FROM recipes"
             args: tuple = ()
             if q.strip():
                 sql += " WHERE title LIKE ? OR ingredients LIKE ? OR tags LIKE ?"
@@ -360,7 +383,9 @@ class Database:
             row = self._one("SELECT * FROM recipes WHERE id = ?", (recipe_id,))
             if not row:
                 raise NotFound("recipe")
-            return self._recipe_out(row)
+            made = self._one("SELECT COUNT(*) AS n, MAX(ended_at) AS last FROM cook_history WHERE recipe_id = ? AND made = 1",
+                             (recipe_id,))
+            return {**self._recipe_out(row), "made_count": made["n"], "last_made": made["last"]}
 
     @classmethod
     def _clean_recipe(cls, data: dict) -> dict:
@@ -375,6 +400,9 @@ class Database:
                 v = parsing.parse_minutes(v)
             elif f == "favorite":
                 v = int(bool(v))
+            elif f == "rating":
+                if v is not None and (isinstance(v, bool) or v not in (1, 2, 3, 4, 5)):
+                    raise ValueError("A rating is 1 to 5 stars.")
             elif v is None and f in ("source_url", "image"):
                 v = None
             else:
@@ -412,16 +440,74 @@ class Database:
             return row["image"]
 
     # ---- want to cook ---------------------------------------------------------
-    def set_planned(self, recipe_id: int, planned: bool, user: str | None) -> None:
+    def plan(self, recipe_id: int, user: str | None) -> None:
         with self._tx():
-            row = self._one("SELECT planned_at FROM recipes WHERE id = ?", (recipe_id,))
+            row = self._one("SELECT planned_at, shopped_at FROM recipes WHERE id = ?", (recipe_id,))
             if not row:
                 raise NotFound("recipe")
-            if planned and row["planned_at"]:
+            if row["planned_at"]:
                 return  # already on the list: keep its place and who put it there
-            self.conn.execute("UPDATE recipes SET planned_at = ?, planned_by = ? WHERE id = ?",
-                              (datetime.now(timezone.utc).isoformat(timespec="microseconds") if planned else None,
-                               user if planned else None, recipe_id))
+            # Wanted again after being taken off unmade: it isn't a forgotten meal any more, so its
+            # history line goes, and what it knew about the groceries comes back.
+            old = self._one("SELECT id, shopped_at FROM cook_history WHERE recipe_id = ? AND made = 0 "
+                            "ORDER BY ended_at DESC, id DESC LIMIT 1", (recipe_id,))
+            shopped = old["shopped_at"] if old else row["shopped_at"]
+            if old:
+                self.conn.execute("DELETE FROM cook_history WHERE id = ?", (old["id"],))
+            elif shopped and _age(shopped) > timedelta(days=14):
+                shopped = None  # groceries from an older round
+            self.conn.execute("UPDATE recipes SET planned_at = ?, planned_by = ?, shopped_at = ? WHERE id = ?",
+                              (datetime.now(timezone.utc).isoformat(timespec="microseconds"), user, shopped, recipe_id))
+
+    def finish_meal(self, recipe_id: int, made: bool, user: str | None, only_planned: bool = True) -> bool:
+        """The meal was made, or it comes off the list without being made. True if history kept it."""
+        with self._tx():
+            row = self._one("SELECT title, planned_at, planned_by, shopped_at FROM recipes WHERE id = ?", (recipe_id,))
+            if not row:
+                raise NotFound("recipe")
+            if not row["planned_at"]:
+                if only_planned or not made:
+                    return False  # another phone already did this
+                last = self._one("SELECT MAX(ended_at) FROM cook_history WHERE recipe_id = ? AND made = 1", (recipe_id,))[0]
+                if last and _age(last) < timedelta(hours=2):
+                    return False  # the same meal, tapped twice
+            # Tapped on and straight back off, with nothing bought for it: not worth remembering.
+            keep = made or bool(row["shopped_at"]) or _age(row["planned_at"]) > timedelta(hours=1)
+            if keep:
+                self.conn.execute(
+                    """INSERT INTO cook_history(recipe_id, title, made, wanted_at, wanted_by, shopped_at, ended_at, ended_by)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (recipe_id, row["title"], int(made), row["planned_at"], row["planned_by"], row["shopped_at"], now(), user))
+            self.conn.execute("UPDATE recipes SET planned_at = NULL, planned_by = NULL, shopped_at = NULL WHERE id = ?",
+                              (recipe_id,))
+            return keep
+
+    def mark_shopped(self, recipe_id: int) -> None:
+        with self._tx():
+            self.conn.execute("UPDATE recipes SET shopped_at = ? WHERE id = ?", (now(), recipe_id))
+
+    # ---- cooking history --------------------------------------------------------
+    def history(self, limit: int = 500) -> list[dict]:
+        with self.lock:
+            rows = self._all(
+                """SELECT h.*, COALESCE(r.title, h.title) AS title, r.image, r.rating, r.planned_at
+                   FROM cook_history h LEFT JOIN recipes r ON r.id = h.recipe_id
+                   ORDER BY h.ended_at DESC, h.id DESC LIMIT ?""", (limit,))
+            return [dict(r, made=bool(r["made"])) for r in rows]
+
+    def update_history(self, entry_id: int, made: bool | None, day: date | None) -> None:
+        with self._tx():
+            row = self._one("SELECT made, ended_at FROM cook_history WHERE id = ?", (entry_id,))
+            if not row:
+                raise NotFound("history entry")
+            ended = f"{day.isoformat()}T17:00:00+00:00" if day else row["ended_at"]  # midday in the US
+            self.conn.execute("UPDATE cook_history SET made = ?, ended_at = ? WHERE id = ?",
+                              (row["made"] if made is None else int(made), ended, entry_id))
+
+    def delete_history(self, entry_id: int) -> None:
+        with self._tx():
+            if self.conn.execute("DELETE FROM cook_history WHERE id = ?", (entry_id,)).rowcount == 0:
+                raise NotFound("history entry")
 
     def planned(self, full: bool = False) -> list[dict]:
         """Recipes on the want-to-cook list, oldest first (the order they were picked)."""

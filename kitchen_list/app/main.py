@@ -9,18 +9,19 @@ import os
 import secrets
 import time
 from contextlib import asynccontextmanager
+from datetime import date
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from . import hasync, importers, parsing
+from . import hasync, importers, inbox, parsing
 from .db import Database, NotFound
 
-VERSION = "0.9.0"
+VERSION = "0.10.0"
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 IMAGE_DIR = DATA_DIR / "images"
 STATIC_DIR = Path(__file__).parent / "static"
@@ -56,6 +57,36 @@ async def _sync_loop(sync: hasync.TodoSync) -> None:
         _sync_poke.clear()
 
 
+# ---- pages sent from the iPhone Shortcut ------------------------------------------
+ARRIVED_FOR = 600  # seconds the app keeps showing what came of the last page
+arrived: dict | None = None  # {"at", "id", "title"} or {"at", "error"}
+
+
+async def page_arrived(line: bytes) -> None:
+    """Import a page the Shortcut sent. Nobody is waiting for an answer, so every open phone shows how it went."""
+    global arrived
+    msg = inbox.parse(line)
+    if msg is None:
+        log.warning("Ignored a message that isn't from the Add to Kitchen List Shortcut")
+        return
+    try:
+        out = await add_page(PageIn(**msg))
+        arrived = {"at": time.time(), "id": out["id"], "title": db.recipe(out["id"])["title"], "existing": out["existing"]}
+    except (importers.ImportError_, ValueError) as exc:
+        why = "The Shortcut sent an empty page. Open the recipe in Safari first." if isinstance(exc, ValidationError) else str(exc)
+        log.info("Couldn't add a page from the Shortcut: %s", why)
+        arrived = {"at": time.time(), "error": why}
+    except Exception:
+        log.exception("Adding a page from the Shortcut failed")
+        arrived = {"at": time.time(), "error": "Something went wrong adding that recipe. Try again."}
+    await hub.changed()
+
+
+async def _inbox_loop(lines: asyncio.Queue) -> None:
+    while True:
+        await page_arrived(await lines.get())
+
+
 @asynccontextmanager
 async def lifespan(_app):
     global todo_sync, _sync_poke
@@ -65,9 +96,16 @@ async def lifespan(_app):
         _sync_poke = asyncio.Event()
         log.info("Syncing list %r with %s", todo_sync.list_name or "(first list)", todo_sync.entity_id)
         task = asyncio.create_task(_sync_loop(todo_sync))
+    reader = None
+    if os.environ.get("SUPERVISOR_TOKEN"):  # inside Home Assistant, standard input is the Shortcut's way in
+        lines: asyncio.Queue = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+        inbox.start(lambda line: loop.call_soon_threadsafe(lines.put_nowait, line))
+        reader = asyncio.create_task(_inbox_loop(lines))
     yield
-    if task:
-        task.cancel()
+    for t in (task, reader):
+        if t:
+            t.cancel()
 
 
 app = FastAPI(title="Kitchen List", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
@@ -123,7 +161,7 @@ async def _bad(_req, exc: ValueError):
 
 @app.exception_handler(importers.ImportError_)
 async def _imp(_req, exc: importers.ImportError_):
-    return JSONResponse({"detail": str(exc)}, 422)
+    return JSONResponse({"detail": str(exc), "blocked": isinstance(exc, importers.Blocked)}, 422)
 
 
 # ---- pages ------------------------------------------------------------------------
@@ -174,6 +212,7 @@ async def state(request: Request, list_id: str = ""):
         "items": db.items(chosen),
         "categories": parsing.CATEGORIES,
         "planned": db.planned(),
+        "arrived": arrived if arrived and time.time() - arrived["at"] < ARRIVED_FOR else None,
         "sync": todo_sync.status.public() if todo_sync else None,
     }
 
@@ -265,6 +304,7 @@ class RecipeIn(BaseModel):
     notes: str = ""
     tags: list[str] = []
     favorite: bool = False
+    rating: int | None = Field(default=None, ge=1, le=5)
 
 
 class RecipePatch(BaseModel):
@@ -280,6 +320,7 @@ class RecipePatch(BaseModel):
     notes: str | None = None
     tags: list[str] | None = None
     favorite: bool | None = None
+    rating: int | None = Field(default=None, ge=1, le=5)  # null takes the rating off
 
 
 class UrlIn(BaseModel):
@@ -294,6 +335,13 @@ class PageIn(BaseModel):
 
 class PlanIn(BaseModel):
     planned: bool
+    # Taking a recipe off: was it cooked? Family Panel doesn't say, and only takes one off with Cooked it.
+    made: bool = True
+
+
+class HistoryPatch(BaseModel):
+    made: bool | None = None
+    day: date | None = None
 
 
 class ToListIn(BaseModel):
@@ -415,16 +463,20 @@ async def import_url(body: UrlIn):
 
 @app.post("/api/recipes/import-page", status_code=201)
 async def import_page(body: PageIn):
-    """Import from a page's HTML that the phone already loaded (iPhone Shortcut from Safari's share sheet).
-    Works for sites that turn away the app's own requests, since the person's browser fetched the page."""
+    """A page the phone already loaded, pasted from the Shortcut."""
+    out = await add_page(body)
+    await hub.changed()
+    return JSONResponse(out, 200) if out["existing"] else out
+
+
+async def add_page(body: PageIn) -> dict:
+    """Works for sites that turn away the app's own requests, since the person's browser fetched the page."""
     url = importers.check_url(body.url)
     recipe = await run_in_threadpool(importers.from_html, body.html, url)
     existing = db.find_recipe_by_url(recipe["source_url"] or url) or db.find_recipe_by_url(url)
     if existing:
-        return JSONResponse({"id": existing, "existing": True}, 200)
-    rid = await run_in_threadpool(_store_imported, recipe)
-    await hub.changed()
-    return {"id": rid, "existing": False}
+        return {"id": existing, "existing": True}
+    return {"id": await run_in_threadpool(_store_imported, recipe), "existing": False}
 
 
 class TextIn(BaseModel):
@@ -447,7 +499,38 @@ async def planned():
 
 @app.put("/api/recipes/{recipe_id}/planned")
 async def set_planned(recipe_id: int, body: PlanIn, request: Request):
-    db.set_planned(recipe_id, body.planned, current_user(request))
+    user, kept = current_user(request), False
+    if body.planned:
+        db.plan(recipe_id, user)
+    else:
+        kept = db.finish_meal(recipe_id, body.made, user)
+    await hub.changed()
+    return {"ok": True, "in_history": kept}
+
+
+@app.post("/api/recipes/{recipe_id}/made")
+async def made_it(recipe_id: int, request: Request):
+    """Cooked, whether or not it was on the want-to-cook list."""
+    db.finish_meal(recipe_id, True, current_user(request), only_planned=False)
+    await hub.changed()
+    return {"ok": True}
+
+
+@app.get("/api/history")
+async def history():
+    return {"entries": db.history()}
+
+
+@app.patch("/api/history/{entry_id}")
+async def update_history(entry_id: int, body: HistoryPatch):
+    db.update_history(entry_id, body.made, body.day)
+    await hub.changed()
+    return {"ok": True}
+
+
+@app.delete("/api/history/{entry_id}")
+async def delete_history(entry_id: int):
+    db.delete_history(entry_id)
     await hub.changed()
     return {"ok": True}
 
@@ -486,6 +569,8 @@ async def recipe_to_list(recipe_id: int, body: ToListIn, request: Request):
         out = db.add_item(body.list_id, line, user, recipe_id=recipe_id)
         merged += out["merged"]
         added += not out["merged"]
+    if added or merged:
+        db.mark_shopped(recipe_id)
     await hub.changed()
     return {"added": added, "merged": merged}
 

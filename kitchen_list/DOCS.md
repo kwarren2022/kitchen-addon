@@ -12,24 +12,32 @@ A shared grocery list and recipe box. Open **Groceries** in the sidebar.
 - **Add ingredients to the list** from a recipe. Untick what you already have and tap **Add to …**.
 - **Plan meals** with **Want to cook** on a recipe. Those recipes show under **Coming up** on the
   Recipes page and at the top of the list. **Shop for these** shows all their ingredients at once: untick
-  what you have and add the rest in one go. Tap **Cooked it** when a meal is done.
+  what you have and add the rest in one go. On the Cook page, tap **Cooked it** when a meal is done, or
+  **Not making it** to take it off.
+- **Rate a recipe** with the stars under its name; tap the same star again to take the rating off. The
+  buttons under the search box show only the ratings you pick.
+- **Look back** with **Cook → History**: meals you made, and meals that came off Want to cook without being
+  made, with the date their groceries were added. The **+** puts one back; the pencil fixes a mistake.
+  A meal that was only on the list for a few minutes with nothing bought isn't kept.
 - **Back up your recipes** from the list menu (tap the list name). Home Assistant backups also include everything.
 
 ## Add recipes from Safari on iPhone
 
-Some recipe sites refuse apps that read them from a link. An iPhone Shortcut gets around this by
-reading the recipe from the page already open in Safari. The step-by-step setup, with a **Copy script**
+Many recipe sites only open in a real browser, so a link alone isn't enough. An iPhone Shortcut gets
+around this by sending the page already open in Safari. The step-by-step setup, with a **Copy script**
 button, is in the app: **Recipes → Add recipe → Set up the Shortcut**. In short:
 
 1. Shortcuts app → **+** → name it **Add to Kitchen List**. In its details, turn on **Show in Share Sheet**
    and receive only **Safari web pages**.
-2. Actions: **Run JavaScript on Web Page** (paste the script from the app), **Copy to Clipboard**,
-   **Open URLs** with `homeassistant://navigate/d612428c_kitchen_list`.
+2. Actions: **Run JavaScript on Web Page** (paste the script from the app); Home Assistant's **Perform
+   action** with the action `hassio.addon_stdin` and **JavaScript Result** as its action data; **Open URLs**
+   with `homeassistant://navigate/d612428c_kitchen_list`.
 3. iPhone Settings → Apps → Shortcuts → Advanced → turn on **Allow Running Scripts**.
 
-To use it: in Safari, Share → **Add to Kitchen List**, then in the app **Recipes → Add recipe →
-Paste recipe from Safari**. Share the shortcut with the household through its iCloud link
-(touch and hold it → Share → Copy iCloud Link); each person turns on Allow Running Scripts themselves.
+To use it: in Safari, Share → **Add to Kitchen List**. The app opens and says the recipe was added.
+
+Home Assistant only lets **administrators** use that action. For anyone else, use **Copy to Clipboard**
+in place of Perform action, then **Recipes → Add recipe → Paste recipe from Safari**.
 
 ## Add recipes from text or a PDF
 

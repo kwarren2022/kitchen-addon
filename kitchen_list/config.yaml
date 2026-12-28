@@ -1,5 +1,5 @@
 name: Kitchen List
-version: "0.9.0"
+version: "0.10.0"
 slug: kitchen_list
 description: Shared grocery list and recipe box for the household
 url: https://github.com/kwarren2022/kitchen-addon
@@ -18,6 +18,8 @@ panel_admin: false
 backup: hot
 # Lets the app call Home Assistant's to-do services for the Shopping list sync.
 homeassistant_api: true
+# Lets the iPhone Shortcut hand over a recipe page with the hassio.addon_stdin action.
+stdin: true
 options:
   shopping_list_sync: todo.shopping_list
   sync_list: ""

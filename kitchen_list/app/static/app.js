@@ -11,16 +11,27 @@ const S = {
   suggestions: [],
   recipes: null,
   recipeQuery: "",
+  ratings: new Set(),  // star filter on Recipes: 1 to 5, and 0 for not rated. Empty shows everything
+  historyShow: "all",  // or "made" / "missed"
   justDone: null,
   planned: [],  // [{id, title}] on the want-to-cook list, in the order they were picked
 };
 
 // What the iPhone Shortcut runs on the Safari page (the "Run JavaScript on Web Page" action).
 // Safari already loaded the page, so sites that turn away the app's own requests still work.
-const SHORTCUT_JS = "completion(JSON.stringify({kitchenList: 1, url: location.href, html: document.documentElement.outerHTML}));";
 // The sidebar panel's own address (the "Groceries" entry), not /hassio/ingress/..., which is the app's
 // settings-side page and doesn't open from a Shortcut.
-const HA_APP_URL = "homeassistant://navigate/d612428c_kitchen_list";
+const APP_SLUG = "d612428c_kitchen_list";
+const HA_APP_URL = `homeassistant://navigate/${APP_SLUG}`;
+// It leaves out ads, code and pictures, so the page is small enough to send. The answer is the action data
+// for Home Assistant's hassio.addon_stdin, which passes "input" to this app (inbox.py). Copied to the
+// clipboard instead, it works with Paste recipe from Safari.
+const SHORTCUT_JS = `(function () {
+  var d = document.documentElement.cloneNode(true);
+  d.querySelectorAll('script:not([type="application/ld+json"]),style,svg,noscript,iframe,template,video,link:not([rel="canonical"])').forEach(function (e) { e.remove(); });
+  d.querySelectorAll('[style],[srcset],[sizes]').forEach(function (e) { ['style', 'srcset', 'sizes'].forEach(function (a) { e.removeAttribute(a); }); });
+  completion(JSON.stringify({addon: '${APP_SLUG}', input: {kitchenList: 1, url: location.href, html: d.outerHTML.replace(/\\s+/g, ' ').slice(0, 3000000)}}));
+})();`;
 // Which tab to show when the app opens without a page in the address (from the sidebar or the Shortcut).
 const TABS = ["list", "cook", "recipes"];
 
@@ -38,7 +49,7 @@ const ICON = {
 };
 
 // ---- network ---------------------------------------------------------------
-class ApiError extends Error {}
+class ApiError extends Error {}  // .data is what the app answered, when it did
 
 async function api(method, path, body) {
   const opts = { method, headers: {} };
@@ -57,7 +68,7 @@ async function api(method, path, body) {
   if (!res.ok) {
     let msg = data.detail;
     if (Array.isArray(msg)) msg = "Some of that information isn't valid. Check the fields and try again.";
-    throw new ApiError(msg || `Something went wrong (error ${res.status}). Try again.`);
+    throw Object.assign(new ApiError(msg || `Something went wrong (error ${res.status}). Try again.`), { data });
   }
   return data;
 }
@@ -156,6 +167,7 @@ async function refresh() {
       S.me = st.me;
       S.version = st.version;
       S.sync = st.sync;
+      paintArrived(st.arrived);
       S.lists = st.lists;
       S.listId = st.list_id;
       S.items = st.items;
@@ -170,6 +182,7 @@ async function refresh() {
       const plannedChanged = plannedBefore !== S.planned.map((p) => p.id).join();
       if (r.name === "coming-up" && plannedChanged) renderComingUp();
       if (r.name === "cook" && plannedChanged) renderCookList();
+      if (r.name === "history" && !$("#sheet-root").firstChild) renderHistory();
     } catch (e) {
       if (!S.rev) $("#view").innerHTML = `<div class="empty"><strong>Can't load your list</strong>${esc(e.message)}</div>`;
     } finally {
@@ -186,6 +199,7 @@ function route() {
   if (h === "recipes") return { name: "recipes" };
   if (h === "cook") return { name: "cook" };
   if (h === "coming-up") return { name: "coming-up" };
+  if (h === "history") return { name: "history" };
   if (h === "recipe/new") return { name: "editor", id: null };
   if ((m = h.match(/^recipe\/(\d+)\/edit$/))) return { name: "editor", id: Number(m[1]) };
   if ((m = h.match(/^recipe\/(\d+)\/cook$/))) return { name: "cooking", id: Number(m[1]) };
@@ -196,7 +210,7 @@ function route() {
 function render() {
   closeSheet();
   const r = route();
-  const tab = r.name === "list" ? "list" : (r.name === "cook" || r.name === "coming-up") ? "cook" : "recipes";
+  const tab = r.name === "list" ? "list" : ["cook", "coming-up", "history"].includes(r.name) ? "cook" : "recipes";
   if (TABS.includes(r.name)) localStorage.setItem("lastTab", r.name);
   document.querySelectorAll(".tabs a").forEach((a) =>
     a.dataset.tab === tab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
@@ -207,6 +221,7 @@ function render() {
   else if (r.name === "recipes") renderRecipes();
   else if (r.name === "cook") renderCookList();
   else if (r.name === "coming-up") renderComingUp();
+  else if (r.name === "history") renderHistory();
   else if (r.name === "recipe") renderRecipe(r.id);
   else if (r.name === "cooking") renderCooking(r.id);
   else renderEditor(r.id);
@@ -482,9 +497,20 @@ function renderRecipes() {
       </div>
       <label class="visually-hidden" for="q">Search recipes</label>
       <input class="search" id="q" type="search" placeholder="Search by name or ingredient" value="${esc(S.recipeQuery)}">
+      <div class="star-filter" id="star-filter" role="group" aria-label="Show only these ratings"></div>
     </header>
     <div id="recipe-grid"></div>`;
   $("#add-recipe").addEventListener("click", openAddRecipe);
+  $("#star-filter").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-stars]");
+    if (!b) return;
+    if (b.dataset.stars === "all") S.ratings.clear();
+    else {
+      const n = Number(b.dataset.stars);
+      S.ratings.has(n) ? S.ratings.delete(n) : S.ratings.add(n);
+    }
+    paintRecipes();
+  });
   let t;
   $("#q").addEventListener("input", (e) => {
     clearTimeout(t);
@@ -501,9 +527,23 @@ async function loadRecipes() {
   paintRecipes();
 }
 
+// One button per rating that's in use, so there's never a filter that finds nothing.
+function paintStarFilter() {
+  const count = (n) => S.recipes.filter((r) => (r.rating || 0) === n).length;
+  const used = [5, 4, 3, 2, 1, 0].filter((n) => count(n) || S.ratings.has(n));
+  const box = $("#star-filter");
+  box.hidden = !S.ratings.size && !used.some(Boolean);
+  const focused = document.activeElement?.dataset?.stars;
+  box.innerHTML = `<button class="chip" data-stars="all" aria-pressed="${!S.ratings.size}">All</button>` + used.map((n) => `
+    <button class="chip" data-stars="${n}" aria-pressed="${S.ratings.has(n)}"
+      aria-label="${n ? `${n} ${n === 1 ? "star" : "stars"}` : "Not rated"}, ${count(n)}">${n ? `${n} ★` : "Not rated"}</button>`).join("");
+  if (focused) $(`[data-stars="${focused}"]`, box)?.focus();
+}
+
 function paintRecipes() {
   const grid = $("#recipe-grid");
   if (!grid) return;
+  paintStarFilter();
   if (!S.recipes.length) {
     grid.innerHTML = S.recipeQuery
       ? `<div class="empty"><strong>No recipes match "${esc(S.recipeQuery)}"</strong>Try another word, or an ingredient.</div>`
@@ -514,17 +554,23 @@ function paintRecipes() {
     <div class="card-wrap">
       <a class="card" href="#/recipe/${r.id}">
         <div class="card-img">${r.image ? `<img src="images/${esc(r.image)}" alt="" loading="lazy">` : esc(r.title.trim()[0] || "?").toUpperCase()}</div>
-        <h3>${r.favorite ? "★ " : ""}${esc(r.title)}</h3>
-        ${recipeTime(r) ? `<p>${fmtMinutes(recipeTime(r))}</p>` : ""}
+        <h3>${r.favorite ? `<span class="heart" role="img" aria-label="Favorite">♥</span> ` : ""}${esc(r.title)}</h3>
+        ${recipeTime(r) || r.rating ? `<p>${[r.rating && starsText(r.rating), recipeTime(r) && fmtMinutes(recipeTime(r))].filter(Boolean).join(" · ")}</p>` : ""}
       </a>
       <button class="card-plan${r.planned_at ? " on" : ""}" data-plan="${r.id}" aria-pressed="${!!r.planned_at}"
         aria-label="${r.planned_at ? `Take ${esc(r.title)} off Want to cook` : `Want to cook ${esc(r.title)}`}">
         ${r.planned_at ? ICON.check : ICON.plus}</button>
     </div>`;
-  // While searching, show every match in one grid. Otherwise the want-to-cook recipes sit on top.
-  const planned = S.recipeQuery ? [] : S.recipes.filter((r) => r.planned_at)
+  const shown = S.ratings.size ? S.recipes.filter((r) => S.ratings.has(r.rating || 0)) : S.recipes;
+  if (!shown.length) {
+    grid.innerHTML = `<div class="empty"><strong>No recipes with that rating${S.recipeQuery ? ` match "${esc(S.recipeQuery)}"` : ""}</strong>
+      Tap All to see the rest.</div>`;
+    return;
+  }
+  // While searching or filtering, show every match in one grid. Otherwise the want-to-cook recipes sit on top.
+  const planned = S.recipeQuery || S.ratings.size ? [] : S.recipes.filter((r) => r.planned_at)
     .sort((a, b) => a.planned_at.localeCompare(b.planned_at));
-  const rest = S.recipes.filter((r) => !planned.includes(r));
+  const rest = shown.filter((r) => !planned.includes(r));
   grid.innerHTML = (planned.length ? `
       <h2 class="section-h">Coming up <a class="link-btn" href="#/coming-up">Shop for these</a></h2>
       <div class="grid" style="margin-top:4px">${planned.map(card).join("")}</div>
@@ -532,11 +578,78 @@ function paintRecipes() {
     + (rest.length ? `<div class="grid"${planned.length ? ' style="margin-top:4px"' : ""}>${rest.map(card).join("")}</div>` : "");
 }
 
+// ---- star ratings -----------------------------------------------------------
+const starsText = (n) => `<span class="stars" role="img" aria-label="${n} of 5 stars">${"★".repeat(n)}</span>`;
+const starPicker = (n) => `<div class="star-pick" role="group" aria-label="Your rating">${[1, 2, 3, 4, 5].map((i) => `
+  <button type="button" data-rate="${i}" class="${i <= (n || 0) ? "on" : ""}" aria-pressed="${i === n}"
+    aria-label="${i} ${i === 1 ? "star" : "stars"}">${i <= (n || 0) ? "★" : "☆"}</button>`).join("")}</div>`;
+
+// Tapping the rating a recipe already has takes it off.
+async function rate(id, stars, current) {
+  const rating = stars === current ? null : stars;
+  const ok = await attempt(() => api("PATCH", `api/recipes/${id}`, { rating }));
+  if (!ok) return undefined;
+  S.recipes = null;
+  return rating;
+}
+
+// After a meal is made: rate it while it's fresh. Recipes that already have a rating aren't asked about again.
+function askRating(r) {
+  if (r.rating) return;
+  openSheet(`<h2>How was ${esc(r.title)}?</h2><p class="hint">It's in your history. Give it a rating?</p>${starPicker(null)}
+    <button class="link-btn" id="rate-skip" type="button">Not now</button>`, (sheet) => {
+    sheet.querySelector("#rate-skip").addEventListener("click", closeSheet);
+    sheet.querySelector(".star-pick").addEventListener("click", async (e) => {
+      const b = e.target.closest("[data-rate]");
+      if (!b) return;
+      if (await rate(r.id, Number(b.dataset.rate), null)) { closeSheet(); toast(`${b.dataset.rate} ${b.dataset.rate === "1" ? "star" : "stars"} for ${r.title}`); }
+    });
+  });
+}
+
+// ---- a meal that's done with: made, or not happening ------------------------------
+async function cookedIt(r) {
+  const ok = await attempt(() => api("POST", `api/recipes/${r.id}/made`));
+  if (!ok) return false;
+  if (r.rating) toast("Nice. It's in your history");  // otherwise askRating says so
+  S.recipes = null;
+  refresh();
+  return true;
+}
+async function takeOff(r) {
+  const out = await attempt(() => api("PUT", `api/recipes/${r.id}/planned`, { planned: false, made: false }));
+  if (!out) return false;
+  toast(out.in_history ? `${r.title} taken off. It's in History if you want it back` : `${r.title} taken off Want to cook`);
+  S.recipes = null;
+  return true;
+}
+
 // ---- import from Safari via the iPhone Shortcut ------------------------------
+// A recipe the Shortcut sent says so at the bottom of every page until it's opened or closed.
+function paintArrived(a) {
+  const box = $("#arrived");
+  if (!a || String(a.at) === localStorage.getItem("arrivedSeen")) { box.hidden = true; return; }
+  if (box.dataset.at === String(a.at) && !box.hidden) return;
+  box.dataset.at = a.at;
+  box.className = a.error ? "error" : "";
+  box.innerHTML = `<span>${a.error ? esc(a.error) : `<b>${esc(a.title)}</b> ${a.existing ? "is already in your recipes" : "added from Safari"}`}</span>
+    ${a.error ? "" : `<a class="btn-sticker" href="#/recipe/${a.id}">Open</a>`}
+    <button class="icon-btn" aria-label="Close">${ICON.close}</button>`;
+  box.hidden = false;
+  if (!a.error && route().name === "recipes") loadRecipes();
+}
+$("#arrived").addEventListener("click", (e) => {
+  if (!e.target.closest("a, button")) return;
+  const box = $("#arrived");
+  localStorage.setItem("arrivedSeen", box.dataset.at);
+  box.hidden = true;
+});
+
 async function importPasted(text) {
   text = (text || "").trim();
   let page = null;
   try { page = JSON.parse(text); } catch { /* not from the Shortcut */ }
+  if (page && page.input) page = page.input;
   if (page && page.kitchenList && page.url && page.html) {
     return api("POST", "api/recipes/import-page", { url: page.url, html: page.html });
   }
@@ -547,23 +660,26 @@ async function importPasted(text) {
 
 function openShortcutHelp() {
   openSheet(`
-    <h2>Add recipes from Safari</h2>
-    <p class="hint">Some recipe sites won't let this app read them from a link. This iPhone Shortcut reads the
-      recipe from the page you have open in Safari instead. Set it up once on each iPhone.</p>
+    <h2>Send recipes from Safari</h2>
+    <p class="hint">Many recipe sites only open in a real browser. This iPhone Shortcut sends the page you have
+      open in Safari straight here, with nothing to copy or paste. Set it up once on each iPhone.</p>
     <ol class="howto">
       <li>Copy this script: <button class="btn" id="copy-js" type="button">Copy script</button>
         <textarea class="code" readonly rows="3" aria-label="Shortcut script">${esc(SHORTCUT_JS)}</textarea></li>
-      <li>Open the <b>Shortcuts</b> app, tap <b>+</b>, and name the shortcut <b>Add to Kitchen List</b>.</li>
+      <li>Open the <b>Shortcuts</b> app, tap <b>+</b>, and name the shortcut <b>Add to Kitchen List</b>.
+        If you already have it, open that one and replace its script and its Copy to Clipboard action.</li>
       <li>Tap the <b>ⓘ</b> (or the shortcut's name, then <b>Details</b>), turn on <b>Show in Share Sheet</b>, and set it to receive only <b>Safari web pages</b>.</li>
       <li>Add the action <b>Run JavaScript on Web Page</b>. Delete the sample script and paste the one you copied.</li>
-      <li>Add the action <b>Copy to Clipboard</b>.</li>
+      <li>Add the Home Assistant action <b>Perform action</b>.
+        <br><b>Action:</b> search for <code>addon_stdin</code> and pick <b>Write data to app stdin (legacy)</b>.
+        <br><b>Action data:</b> clear the box, then pick <b>JavaScript Result</b> above the keyboard.</li>
       <li>Add the action <b>Open URLs</b> and type: <code>${esc(HA_APP_URL)}</code></li>
       <li>On the iPhone, go to <b>Settings › Apps › Shortcuts › Advanced</b> (older iPhones: Settings › Shortcuts › Advanced) and turn on <b>Allow Running Scripts</b>.</li>
     </ol>
-    <p class="hint"><b>Using it:</b> in Safari, open a recipe, tap <b>Share</b>, tap <b>Add to Kitchen List</b>
-      (the first time, tap <b>Allow</b>). The Home Assistant app opens. Go to Recipes › Add recipe › <b>Paste recipe from Safari</b>.</p>
-    <p class="hint"><b>Sharing it:</b> in Shortcuts, touch and hold the shortcut › Share › <b>Copy iCloud Link</b>, and text the link.
-      Each person still has to turn on Allow Running Scripts on their own iPhone.</p>`,
+    <p class="hint"><b>Using it:</b> in Safari, open a recipe, tap <b>Share</b>, then <b>Add to Kitchen List</b>
+      (the first time, tap <b>Allow</b>). This app opens and says the recipe was added.</p>
+    <p class="hint"><b>If Perform action is refused:</b> Home Assistant only lets administrators use that action. On that
+      person's iPhone, use <b>Copy to Clipboard</b> in its place, then tap Add recipe › <b>Paste recipe from Safari</b> here.</p>`,
   (sheet) => {
     sheet.querySelector("#copy-js").addEventListener("click", async () => {
       const box = sheet.querySelector(".code");
@@ -573,16 +689,30 @@ function openShortcutHelp() {
   });
 }
 
+// The site turned the link away. Say what works instead, with the page one tap away.
+function openBlocked(url) {
+  let host = url;
+  try { host = new URL(url).hostname.replace(/^www\./, ""); } catch { /* show it as typed */ }
+  openSheet(`
+    <h2>Send this one from Safari</h2>
+    <p>${esc(host)} only opens in a real browser, so the link alone isn't enough.</p>
+    <ol class="howto">
+      <li><a class="btn" id="blocked-open" href="${esc(url)}" target="_blank" rel="noopener">Open the recipe</a></li>
+      <li>Tap <b>Share</b>, then <b>Add to Kitchen List</b>. If it opened inside Home Assistant, tap the compass
+        first to move it to Safari.</li>
+    </ol>
+    <p class="hint">First time? <button class="link-btn" id="blocked-help" type="button">Set up the Shortcut</button></p>
+    <p class="hint">No iPhone handy? Copy the recipe's words from the page and paste them under
+      <button class="link-btn" id="blocked-text" type="button">From text</button></p>`,
+  (sheet) => {
+    sheet.querySelector("#blocked-help").addEventListener("click", openShortcutHelp);
+    sheet.querySelector("#blocked-text").addEventListener("click", () => { openAddRecipe(); $("#text-box").focus(); });
+  });
+}
+
 function openAddRecipe() {
   openSheet(`
     <h2>Add a recipe</h2>
-    <div class="field"><span>From Safari</span>
-      <button class="btn btn-primary btn-wide" id="paste-go" type="button">Paste recipe from Safari</button>
-      <textarea id="paste-box" rows="2" hidden aria-label="Paste the recipe here"
-        placeholder="Touch and hold here, then tap Paste"></textarea>
-      <small>Run the <b>Add to Kitchen List</b> Shortcut from Safari's Share button first.
-        <button class="link-btn" id="sc-help" type="button" style="padding:4px 0">Set up the Shortcut</button></small>
-    </div>
     <form id="url-form" autocomplete="off">
       <label class="field"><span>From a website</span>
         <div class="add-bar" style="margin:0">
@@ -591,6 +721,13 @@ function openAddRecipe() {
         </div>
       </label>
     </form>
+    <div class="field"><span>From Safari</span>
+      <small style="margin:0 0 8px">Works on every site: in Safari, tap <b>Share</b>, then <b>Add to Kitchen List</b>. The recipe shows up here
+        by itself. <button class="link-btn" id="sc-help" type="button" style="padding:4px 0">Set up the Shortcut</button></small>
+      <button class="btn btn-wide" id="paste-go" type="button">Paste recipe from Safari</button>
+      <textarea id="paste-box" rows="2" hidden aria-label="Paste the recipe here"
+        placeholder="Touch and hold here, then tap Paste"></textarea>
+    </div>
     <div class="field"><span>From text or a PDF</span>
       <textarea id="text-box" rows="4" aria-label="Recipe text"
         placeholder="Paste a recipe: a video's caption, an email, a note…"></textarea>
@@ -644,7 +781,11 @@ function openAddRecipe() {
       const go = sheet.querySelector("#url-go");
       go.disabled = true;
       go.textContent = "Importing…";
-      const out = await attempt(() => api("POST", "api/recipes/import-url", { url: new FormData(e.target).get("url") }));
+      const url = new FormData(e.target).get("url");
+      const out = await attempt(() => api("POST", "api/recipes/import-url", { url }).catch((err) => {
+        if (!err.data?.blocked) throw err;
+        openBlocked(url);
+      }));
       go.disabled = false;
       go.textContent = "Import";
       if (out) {
@@ -745,7 +886,7 @@ async function renderRecipe(id) {
     <div class="top-row" style="padding-top:6px">
       <button class="back" id="back">${ICON.back} Recipes</button>
       <span style="flex:1"></span>
-      <button class="icon-btn" id="fav" aria-label="${r.favorite ? "Remove from favorites" : "Add to favorites"}" aria-pressed="${r.favorite}" style="font-size:24px">${r.favorite ? "★" : "☆"}</button>
+      <button class="icon-btn" id="fav" aria-label="${r.favorite ? "Remove from favorites" : "Add to favorites"}" aria-pressed="${r.favorite}"><svg viewBox="0 0 24 24"${r.favorite ? ' class="heart-on"' : ""}><path d="M12 20S4 15 4 9.2A4.2 4.2 0 0 1 12 7a4.2 4.2 0 0 1 8 2.2C20 15 12 20 12 20z"/></svg></button>
       <a class="icon-btn" href="#/recipe/${r.id}/edit" aria-label="Edit recipe">${ICON.edit}</a>
     </div>
     <!-- The two things you came to do sit above the photo, so a tall photo never pushes them off screen. -->
@@ -757,6 +898,8 @@ async function renderRecipe(id) {
     ${r.planned_at && r.planned_by && r.planned_by !== S.me ? `<small class="plan-by">Picked by ${esc(r.planned_by)}</small>` : ""}
     ${r.image ? `<div class="recipe-hero"><img src="images/${esc(r.image)}" alt=""></div>` : ""}
     <h1 class="recipe-title">${esc(r.title)}</h1>
+    <div class="rate-row"><span id="stars">${starPicker(r.rating)}</span>
+      <a href="#/history">${r.made_count ? `Made ${r.made_count === 1 ? "once" : r.made_count === 2 ? "twice" : `${r.made_count} times`}, last ${fmtDay(r.last_made)}` : ""}</a></div>
     ${facts.length ? `<ul class="facts">${facts.join("")}</ul>` : ""}
     ${recipeTime(r) ? `<div class="ready"><label>Ready by <input type="time" id="ready" value="${readyBy.get()}"></label><p role="status" id="start-by"></p></div>`
       : `<p class="recipe-desc">Add prep and cook times to see when to start. <a href="#/recipe/${r.id}/edit">Edit recipe</a></p>`}
@@ -830,15 +973,24 @@ async function renderRecipe(id) {
   });
   $("#steps")?.addEventListener("click", (e) => e.target.closest("li:not(.step-group)")?.classList.toggle("done"));
   $("#wake").addEventListener("change", (e) => setWake(e.target.checked));
+  $("#stars").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-rate]");
+    if (!b) return;
+    const now = await rate(r.id, Number(b.dataset.rate), r.rating);
+    if (now === undefined) return;
+    r.rating = now;
+    $("#stars").innerHTML = starPicker(now);
+    $(`#stars [data-rate="${b.dataset.rate}"]`).focus();
+  });
   $("#fav").addEventListener("click", async () => {
     const ok = await attempt(() => api("PATCH", `api/recipes/${r.id}`, { favorite: !r.favorite }));
     if (ok) renderRecipe(r.id);
   });
   $("#plan").addEventListener("click", async () => {
     const on = !r.planned_at;
-    const ok = await attempt(() => api("PUT", `api/recipes/${r.id}/planned`, { planned: on }));
+    const ok = on ? await attempt(() => api("PUT", `api/recipes/${r.id}/planned`, { planned: true })) : await takeOff(r);
     if (!ok) return;
-    toast(on ? "Added to Coming up" : "Taken off Coming up");
+    if (on) toast("Added to Coming up");
     S.recipes = null;
     renderRecipe(r.id);
     refresh();
@@ -870,14 +1022,14 @@ async function renderComingUp() {
   const listOpts = S.lists.map((l) => `<option value="${l.id}" ${l.id === S.listId ? "selected" : ""}>${esc(l.name)}</option>`).join("");
   $("#view").innerHTML = back + `<div id="cu">
     <h1 class="recipe-title">Shop for Coming up</h1>
-    <p class="recipe-desc">Untick what you already have, then add the rest to a list. Tap Cooked it when a meal is done.</p>
+    <p class="recipe-desc">Untick what you already have, then add the rest to a list.</p>
     ${recipes.map((r) => `
       <section class="plan" data-r="${r.id}">
         <div class="plan-head">
           <h2><a href="#/recipe/${r.id}">${esc(r.title)}</a></h2>
           <button class="link-btn" data-cooked="${r.id}">Cooked it</button>
         </div>
-        ${r.planned_by && r.planned_by !== S.me ? `<small class="plan-by">Picked by ${esc(r.planned_by)}</small>` : ""}
+        ${wantNote(r) ? `<small class="plan-by">${wantNote(r)}</small>` : ""}
         ${r.ingredients.map((x, i) => x.startsWith("#")
           ? `<div class="ing-group">${esc(x.replace(/^#+\s*/, ""))}</div>`
           : `<label class="ing"><input type="checkbox" data-r="${r.id}" data-i="${i}" checked><span>${esc(x)}</span></label>`).join("")
@@ -911,8 +1063,8 @@ async function renderComingUp() {
   $("#cu").addEventListener("click", async (e) => {
     const b = e.target.closest("[data-cooked]");
     if (!b) return;
-    const ok = await attempt(() => api("PUT", `api/recipes/${b.dataset.cooked}/planned`, { planned: false }));
-    if (ok) { toast("Nice. Taken off Coming up"); S.recipes = null; refresh(); }
+    const r = recipes.find((x) => x.id === Number(b.dataset.cooked));
+    if (await cookedIt(r)) askRating(r);
   });
   $("#add-ings").addEventListener("click", async () => {
     const btn = $("#add-ings");
@@ -937,7 +1089,7 @@ async function renderComingUp() {
 async function renderCookList() {
   if (!$("#cook-list")) {
     $("#view").innerHTML = `
-      <header class="top"><div class="top-row"><h1 class="title">Cook</h1></div></header>
+      <header class="top"><div class="top-row"><h1 class="title">Cook</h1><a class="btn top-btn" href="#/history">History</a></div></header>
       <div id="cook-list"><div class="empty">Loading…</div></div>`;
   }
   let recipes;
@@ -964,18 +1116,124 @@ async function renderCookList() {
         <a class="cook-row-main" href="#/recipe/${r.id}">
           <span class="cook-thumb">${r.image ? `<img src="images/${esc(r.image)}" alt="" loading="lazy">` : esc(r.title.trim()[0] || "?").toUpperCase()}</span>
           <span class="cook-row-text"><b>${esc(r.title)}</b>
-            <small>${[recipeTime(r) && fmtMinutes(recipeTime(r)),
-              r.planned_by && r.planned_by !== S.me && `Picked by ${esc(r.planned_by)}`].filter(Boolean).join(" · ")}</small></span>
+            <small>${[recipeTime(r) && fmtMinutes(recipeTime(r)), wantNote(r)].filter(Boolean).join(" · ")}</small></span>
         </a>
         <div class="cook-row-actions">
           <a class="btn-sticker cook-go" href="#/recipe/${r.id}/cook">${ICON.pot} Cook</a>
           <button class="link-btn" data-cooked="${r.id}">Cooked it</button>
+          <button class="link-btn quiet" data-off="${r.id}">Not making it</button>
         </div>
       </li>`).join("")}</ul>`;
   box.querySelectorAll("[data-cooked]").forEach((b) => b.addEventListener("click", async () => {
-    const ok = await attempt(() => api("PUT", `api/recipes/${b.dataset.cooked}/planned`, { planned: false }));
-    if (ok) { toast("Nice. Taken off Coming up"); S.recipes = null; refresh(); renderCookList(); }
+    const r = recipes.find((x) => x.id === Number(b.dataset.cooked));
+    if (await cookedIt(r)) { renderCookList(); askRating(r); }
   }));
+  box.querySelectorAll("[data-off]").forEach((b) => b.addEventListener("click", async () => {
+    if (await takeOff(recipes.find((x) => x.id === Number(b.dataset.off)))) { refresh(); renderCookList(); }
+  }));
+}
+
+// ---- history: what we made, and what we meant to make ------------------------------
+const fmtDay = (iso) => {
+  const d = new Date(iso);
+  return d.toLocaleDateString([], { month: "short", day: "numeric", ...(d.getFullYear() !== new Date().getFullYear() && { year: "numeric" }) });
+};
+const wantNote = (r) => [r.planned_by && r.planned_by !== S.me && `Picked by ${esc(r.planned_by)}`,
+  r.shopped_at && `Groceries added ${fmtDay(r.shopped_at)}`].filter(Boolean).join(" · ");
+const HISTORY = [["all", "All"], ["made", "Made"], ["missed", "Didn't make"]];
+
+async function renderHistory() {
+  if (!$("#history")) {
+    $("#view").innerHTML = `
+      <header class="top"><button class="back" id="back">${ICON.back} Cook</button>
+        <h1 class="title">History</h1>
+        <div class="star-filter" id="h-show" role="group" aria-label="Show">${HISTORY.map(([k, label]) =>
+          `<button class="chip" data-show="${k}" aria-pressed="${k === S.historyShow}">${label}</button>`).join("")}</div></header>
+      <div id="history"><div class="empty">Loading…</div></div>`;
+    $("#back").addEventListener("click", () => (location.hash = "#/cook"));
+    $("#h-show").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-show]");
+      if (!b) return;
+      S.historyShow = b.dataset.show;
+      document.querySelectorAll("#h-show .chip").forEach((c) => c.setAttribute("aria-pressed", c === b));
+      paintHistory();
+    });
+    $("#history").addEventListener("click", onHistoryClick);
+  }
+  const out = await attempt(() => api("GET", "api/history"));
+  if (!out || !$("#history")) return;
+  S.history = out.entries;
+  paintHistory();
+}
+
+function paintHistory() {
+  const rows = (S.history || []).filter((h) => S.historyShow === "all" || h.made === (S.historyShow === "made"));
+  if (!rows.length) {
+    $("#history").innerHTML = S.historyShow === "missed"
+      ? `<div class="empty"><strong>Nothing you skipped</strong>Meals that come off Want to cook without being made show up here.</div>`
+      : `<div class="empty"><strong>Nothing here yet</strong>Tap <b>Cooked it</b> when a meal is done and it's kept here, with the date.</div>`;
+    return;
+  }
+  let month = "", html = "";
+  for (const h of rows) {
+    const d = new Date(h.ended_at), m = d.toLocaleDateString([], { month: "long", year: "numeric" });
+    if (m !== month) { html += `${month ? "</ul>" : ""}<h2 class="section-h">${m}</h2><ul class="cook-rows">`; month = m; }
+    const facts = h.made ? [h.rating && starsText(h.rating)]
+      : [h.shopped_at ? `<b class="bought">Groceries added ${fmtDay(h.shopped_at)}</b>` : h.wanted_at && `Wanted ${fmtDay(h.wanted_at)}`];
+    const main = `<span class="cook-thumb">${h.image ? `<img src="images/${esc(h.image)}" alt="" loading="lazy">` : esc(h.title.trim()[0] || "?").toUpperCase()}</span>
+      <span class="cook-row-text"><b>${esc(h.title)}</b>
+        <small>${[`${h.made ? "Made" : "Taken off"} ${fmtDay(h.ended_at)}`, ...facts, !h.recipe_id && "Recipe deleted"].filter(Boolean).join(" · ")}</small></span>`;
+    html += `<li class="cook-row h-row" data-h="${h.id}">
+      ${h.recipe_id ? `<a class="cook-row-main" href="#/recipe/${h.recipe_id}">${main}</a>` : `<div class="cook-row-main">${main}</div>`}
+      <div class="cook-row-actions">
+        ${h.recipe_id ? `<button class="again${h.planned_at ? " on" : ""}" data-again aria-pressed="${!!h.planned_at}"
+          aria-label="Want to cook ${esc(h.title)}">${h.planned_at ? ICON.check : ICON.plus}</button>` : ""}
+        <button class="icon-btn" data-fix aria-label="Change ${esc(h.title)}">${ICON.edit}</button>
+      </div></li>`;
+  }
+  $("#history").innerHTML = html + "</ul>";
+}
+
+async function onHistoryClick(e) {
+  const again = e.target.closest("[data-again]"), fix = e.target.closest("[data-fix]");
+  if (!again && !fix) return;
+  const h = S.history.find((x) => x.id === Number(e.target.closest("[data-h]").dataset.h));
+  if (again) {
+    if (h.planned_at) return toast(`${h.title} is already on Want to cook`);
+    const ok = await attempt(() => api("PUT", `api/recipes/${h.recipe_id}/planned`, { planned: true }));
+    if (ok) { toast(`${h.title} is on Want to cook`); S.recipes = null; refresh(); }
+    return;
+  }
+  const d = new Date(h.ended_at), pad = (n) => String(n).padStart(2, "0");
+  const day = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  openSheet(`
+    <h2>${esc(h.title)}</h2>
+    <form id="h-form">
+      <div class="field"><span>What happened</span><div class="chips" id="h-made">
+        <button type="button" class="chip" data-made="1" aria-pressed="${h.made}">We made it</button>
+        <button type="button" class="chip" data-made="0" aria-pressed="${!h.made}">Didn't make it</button></div></div>
+      <label class="field"><span>Date</span><input type="date" name="day" value="${day}" required></label>
+      <div class="actions"><button class="btn btn-primary" type="submit">Save</button>
+        <button class="btn btn-danger" type="button" id="h-del">Remove from history</button></div>
+    </form>`, (sheet) => {
+    let made = h.made;
+    sheet.querySelector("#h-made").addEventListener("click", (ev) => {
+      const b = ev.target.closest("[data-made]");
+      if (!b) return;
+      made = b.dataset.made === "1";
+      sheet.querySelectorAll("[data-made]").forEach((c) => c.setAttribute("aria-pressed", c === b));
+    });
+    sheet.querySelector("#h-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const picked = new FormData(ev.target).get("day");
+      const ok = await attempt(() => api("PATCH", `api/history/${h.id}`, { made, ...(picked !== day && { day: picked }) }));
+      if (ok) { closeSheet(); refresh(); }
+    });
+    sheet.querySelector("#h-del").addEventListener("click", async () => {
+      const ok = await attempt(() => api("DELETE", `api/history/${h.id}`));
+      if (ok) { closeSheet(); toast(`Removed ${h.title} from history`); refresh(); }
+    });
+  });
 }
 
 // ---- cook mode: big ingredients and steps, screen kept on, progress remembered ----
@@ -1018,8 +1276,8 @@ async function renderCooking(id) {
         ${r.instructions.length ? "" : '<p class="recipe-desc">No steps written down.</p>'}
         ${r.notes ? `<h2 class="cook-h">Notes</h2><p class="notes">${esc(r.notes)}</p>` : ""}
         <div class="cook-end">
-          ${r.planned_at ? `<button class="btn-sticker" id="cook-cooked">Cooked it, take it off Coming up</button>` : ""}
-          <button class="btn" id="cook-finish">${r.planned_at ? "Close" : "Done cooking"}</button>
+          <button class="btn-sticker" id="cook-cooked">Cooked it</button>
+          <button class="btn" id="cook-finish">Close</button>
           <button class="link-btn" id="cook-reset">Start over</button>
         </div>
       </section>
@@ -1038,13 +1296,10 @@ async function renderCooking(id) {
   $("#cook-exit").addEventListener("click", leave);
   $("#cook-finish").addEventListener("click", () => { sessionStorage.removeItem(key); leave(); });
   $("#cook-reset").addEventListener("click", () => { sessionStorage.removeItem(key); renderCooking(id); });
-  $("#cook-cooked")?.addEventListener("click", async () => {
-    const ok = await attempt(() => api("PUT", `api/recipes/${id}/planned`, { planned: false }));
-    if (!ok) return;
+  $("#cook-cooked").addEventListener("click", async () => {
+    if (!await cookedIt(r)) return;
     sessionStorage.removeItem(key);
-    toast("Nice. Taken off Coming up");
-    S.recipes = null;
-    refresh();
+    addEventListener("hashchange", () => askRating(r), { once: true });  // after the Cook tab is drawn
     location.hash = "#/cook";
   });
   document.querySelector(".cook-ings").addEventListener("click", (e) => {
@@ -1179,11 +1434,10 @@ document.addEventListener("click", async (e) => {
   const r = S.recipes?.find((x) => x.id === id);
   const on = !(r && r.planned_at);
   b.disabled = true;
-  const ok = await attempt(() => api("PUT", `api/recipes/${id}/planned`, { planned: on }));
+  const ok = on ? await attempt(() => api("PUT", `api/recipes/${id}/planned`, { planned: true })) : await takeOff(r || { id, title: "Recipe" });
   b.disabled = false;
   if (!ok) return;
-  if (r) r.planned_at = on ? new Date().toISOString() : null;
-  toast(on ? `${r ? r.title : "Recipe"} added to Want to cook` : `${r ? r.title : "Recipe"} taken off Want to cook`);
-  paintRecipes();
+  if (on) toast(`${r ? r.title : "Recipe"} added to Want to cook`);
+  loadRecipes();
   refresh();
 });

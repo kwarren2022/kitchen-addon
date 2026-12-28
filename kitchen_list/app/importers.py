@@ -2,7 +2,7 @@
 
 Every importer returns dicts shaped like:
     {"title", "description", "source_url", "servings", "prep_time", "cook_time", "total_time",
-     "ingredients": [str], "instructions": [str], "notes", "tags": [str], "favorite",
+     "ingredients": [str], "instructions": [str], "notes", "tags": [str], "favorite", "rating",
      "image_bytes": bytes | None, "image_url": str | None}
 Lines in "ingredients" and "instructions" that start with "# " are section headings ("# For the sauce").
 """
@@ -42,6 +42,14 @@ class ImportError_(Exception):
     """A message that is safe and useful to show the person importing."""
 
 
+class Blocked(ImportError_):
+    """The site only opens for a person's own browser, so the page has to come from their phone."""
+
+    def __init__(self, host: str):
+        super().__init__(f"{host} only opens in a real browser, so the link alone isn't enough. "
+                         "Open the recipe in Safari and send it with the Add to Kitchen List Shortcut.")
+
+
 def _lines(text) -> list[str]:
     if text is None:
         return []
@@ -58,7 +66,7 @@ def _blank() -> dict:
     return {
         "title": "", "description": "", "source_url": None, "servings": "", "prep_time": None,
         "cook_time": None, "total_time": None, "ingredients": [], "instructions": [], "notes": "",
-        "tags": [], "favorite": False, "image_bytes": None, "image_url": None,
+        "tags": [], "favorite": False, "rating": None, "image_bytes": None, "image_url": None,
     }
 
 
@@ -84,16 +92,18 @@ def from_url(url: str) -> dict:
     except requests.RequestException as exc:
         raise ImportError_(f"Couldn't reach {urlparse(url).netloc}. Check the link and your internet connection.") from exc
     host = urlparse(url).netloc.removeprefix("www.")
-    if resp.status_code in (401, 403, 429):
-        # Many recipe blogs sit behind bot protection that turns away every app, print views included.
-        raise ImportError_(f"{host} doesn't let apps read its recipes from a link. On iPhone, open the recipe "
-                           "in Safari and use the Add to Kitchen List Shortcut (see Set up the Shortcut below), "
-                           "or write the recipe in.")
+    # Many recipe blogs sit behind bot protection that turns away every app, print views included.
+    # We don't try to get past it: the person's own browser can open the page and hand it over.
+    if resp.status_code in (401, 402, 403, 406, 429) or resp.headers.get("cf-mitigated") == "challenge":
+        log.info("%s turned the app away (%s)", host, resp.status_code)
+        raise Blocked(host)
     if resp.status_code == 404:
         raise ImportError_(f"{host} says that page doesn't exist. Check the link.")
     if resp.status_code >= 400:
         raise ImportError_(f"{host} answered with error {resp.status_code}. Try again later, "
                            "or write the recipe in yourself.")
+    if "charset" not in resp.headers.get("Content-Type", "").lower():
+        resp.encoding = resp.apparent_encoding  # requests assumes Latin-1, which garbles ½ and é
     return from_html(resp.text, resp.url or url, scrape_html)
 
 
@@ -192,6 +202,18 @@ def instructions_from_ld(html: str) -> list[str]:
     return out if any(not s.startswith("# ") for s in out) else []
 
 
+def instructions_from_markup(html: str) -> list[str]:
+    """Steps from a recipe card that marks them only in its HTML (Jetpack recipes, such as Smitten Kitchen)."""
+    from bs4 import BeautifulSoup
+
+    box = BeautifulSoup(html, "html.parser").select_one(
+        ".e-instructions, .jetpack-recipe-directions, [itemprop=recipeInstructions]")
+    if not box:
+        return []
+    return _strip_step_numbers([s for s in map(_clean, re.split(r"</?(?:p|li|br|div|h\d)\b[^>]*>|\n\s*\n",
+                                                                box.decode_contents(), flags=re.I)) if s])
+
+
 def from_html(html: str, url: str, scrape_html=None) -> dict:
     if scrape_html is None:
         from recipe_scrapers import scrape_html
@@ -199,8 +221,8 @@ def from_html(html: str, url: str, scrape_html=None) -> dict:
         s = scrape_html(html, org_url=url, supported_only=False)
     except Exception as exc:  # recipe_scrapers raises many types for "no recipe here"
         log.info("scrape failed for %s: %s", url, exc)
-        raise ImportError_("No recipe found on that page. If the page has a recipe card, "
-                           "try its print view, or add the recipe by hand.") from exc
+        raise ImportError_("No recipe found on that page. If you can see one there, copy its words "
+                           "and use From text.") from exc
 
     def get(name, default=None):
         try:
@@ -229,7 +251,8 @@ def from_html(html: str, url: str, scrape_html=None) -> dict:
         ingredients = list(get("ingredients", []) or [])
     r["ingredients"] = [i.strip() for i in ingredients if i and i.strip()]
     r["instructions"] = (instructions_from_ld(html) or
-                         _strip_step_numbers(_lines(get("instructions_list", []) or get("instructions", ""))))
+                         _strip_step_numbers(_lines(get("instructions_list", []) or get("instructions", ""))) or
+                         instructions_from_markup(html))
 
     tags = []
     for field in ("category", "cuisine"):
@@ -239,7 +262,9 @@ def from_html(html: str, url: str, scrape_html=None) -> dict:
     r["tags"] = list(dict.fromkeys(tags))[:8]
 
     if not r["title"] or not r["ingredients"]:
-        raise ImportError_("That page has no recipe card this app can read. Add the recipe by hand instead.")
+        raise ImportError_("That page has no single recipe on it. If it's an article or a list of recipes, "
+                           "open the one you want and use that page. Otherwise copy the recipe's words and use "
+                           "From text.")
     return r
 
 
@@ -282,6 +307,11 @@ def _b64(data) -> bytes | None:
         return None
 
 
+def stars(value) -> int | None:
+    """A rating of 1 to 5 from another app's file; anything else counts as not rated."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 5 else None
+
+
 def mela_recipe(obj: dict) -> dict:
     r = _blank()
     r["title"] = obj.get("title") or ""
@@ -317,7 +347,8 @@ def paprika_recipe(obj: dict) -> dict:
     r["instructions"] = _strip_step_numbers(_lines(obj.get("directions")))
     r["notes"] = obj.get("notes") or ""
     r["tags"] = [str(c) for c in (obj.get("categories") or [])]
-    r["favorite"] = bool(obj.get("on_favorites")) or (obj.get("rating") or 0) >= 5
+    r["favorite"] = bool(obj.get("on_favorites"))
+    r["rating"] = stars(obj.get("rating"))
     r["image_bytes"] = _b64(obj.get("photo_data"))
     if not r["image_bytes"]:
         r["image_url"] = obj.get("image_url") or None
@@ -330,6 +361,7 @@ def own_recipe(obj: dict) -> dict:
               "ingredients", "instructions", "notes", "tags", "favorite"):
         if k in obj:
             r[k] = obj[k]
+    r["rating"] = stars(obj.get("rating"))
     r["image_bytes"] = _b64(obj.get("image_data"))
     return r
 
